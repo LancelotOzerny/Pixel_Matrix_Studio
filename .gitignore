@@ -1,0 +1,13 @@
+.idea/
+
+[Bb]uild/
+[Dd]ist/
+[Ee]xport/
+
+*.png
+*.jpeg
+*.jpg
+*.gif
+
+*.json
+![Ee]xpamples/*.json
