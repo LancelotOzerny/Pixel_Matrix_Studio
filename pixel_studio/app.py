@@ -3,7 +3,9 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from .exporter import save_png
+from .file_drop import FileDropTarget
 from .model import PixelDocument
+from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document
 from .settings import EditorSettings, SettingsStore
 from .viewport import PixelViewport
@@ -15,12 +17,23 @@ class PixelStudioApp(tk.Tk):
         self.title("Pixel Matrix Studio")
         self.geometry("1050x720")
         self.minsize(650, 400)
-        self.document: PixelDocument | None = None
+        self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
         self._make_menu()
         self._make_ui()
         self._make_settings_ui()
+        self.file_drop_target = FileDropTarget(self.workspace, self._open_dropped_files)
+
+    @property
+    def document(self) -> PixelDocument | None:
+        tab = self.tabs.get(self.notebook.select())
+        return tab[0] if tab else None
+
+    @property
+    def viewport(self) -> PixelViewport:
+        tab = self.tabs.get(self.notebook.select())
+        return tab[1] if tab else self.empty_viewport
 
     def _make_menu(self) -> None:
         menu = tk.Menu(self)
@@ -29,6 +42,7 @@ class PixelStudioApp(tk.Tk):
         save_menu = tk.Menu(file_menu, tearoff=False)
         save_menu.add_command(label="PNG…", command=self.export_png)
         file_menu.add_cascade(label="Сохранить", menu=save_menu)
+        file_menu.add_command(label="Закрыть вкладку", command=self.close_tab, accelerator="Ctrl+W")
         file_menu.add_separator()
         file_menu.add_command(label="Выход", command=self.destroy)
         menu.add_cascade(label="Файл", menu=file_menu)
@@ -45,35 +59,19 @@ class PixelStudioApp(tk.Tk):
         menu.add_cascade(label="Вид", menu=view_menu)
         self.config(menu=menu)
         self.bind_all("<Control-o>", lambda event: self.load_file())
+        self.bind_all("<Control-w>", lambda event: self.close_tab())
 
     def _make_ui(self) -> None:
         container = ttk.Frame(self, padding=10)
         self.editor_frame = container
         container.pack(fill="both", expand=True)
-        header = ttk.Frame(container)
-        header.pack(fill="x", pady=(0, 8))
-        ttk.Label(header, text="Рабочая область", font=("Arial", 12, "bold")).pack(side="left")
-        ttk.Button(header, text="−", width=3, command=lambda: self.viewport.zoom_out()).pack(side="right", padx=2)
-        ttk.Button(header, text="+", width=3, command=lambda: self.viewport.zoom_in()).pack(side="right", padx=2)
-        ttk.Button(header, text="По центру", command=lambda: self._view_action("center")).pack(side="right", padx=4)
-        ttk.Button(header, text="Вписать", command=lambda: self._view_action("fit")).pack(side="right", padx=4)
+        self.workspace = ttk.Frame(container)
+        self.workspace.pack(fill="both", expand=True)
+        self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
+        self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
+        self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
+        self.empty_viewport.pack(fill="both", expand=True)
 
-        self.viewport = PixelViewport(container, self.settings.background_color)
-        self.viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
-        self.viewport.pack(fill="both", expand=True)
-
-        attributes = ttk.LabelFrame(container, text="Атрибуты изображения", padding=10)
-        attributes.pack(fill="x", pady=(10, 0))
-        self.values = {key: tk.StringVar(value="—") for key in ("width", "height", "colors", "name")}
-        for col, (key, label) in enumerate((
-            ("width", "Ширина"), ("height", "Высота"),
-            ("colors", "Использовано цветов"), ("name", "Название файла")
-        )):
-            frame = ttk.Frame(attributes)
-            frame.grid(row=0, column=col, sticky="ew", padx=10)
-            ttk.Label(frame, text=label).pack(anchor="w")
-            ttk.Label(frame, textvariable=self.values[key], font=("Arial", 11, "bold")).pack(anchor="w")
-            attributes.grid_columnconfigure(col, weight=1 if key == "name" else 0)
         self.status = tk.StringVar(value="Откройте JSON через меню «Файл» · Колёсико — масштаб · Перетаскивание — перемещение")
         ttk.Label(container, textvariable=self.status, foreground="#555555").pack(fill="x", pady=(7, 0))
 
@@ -154,9 +152,29 @@ class PixelStudioApp(tk.Tk):
             messagebox.showerror("Ошибка сохранения настроек", str(exc), parent=self)
             return
         self.settings = settings
-        self.viewport.set_background(settings.background_color)
-        self.viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
+        for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
+            viewport.set_background(settings.background_color)
+            viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
         self.show_editor()
+
+    def _tab_changed(self, event: tk.Event | None = None) -> None:
+        document = self.document
+        if document is None:
+            self.status.set("Откройте JSON через меню «Файл» · Колёсико — масштаб · Перетаскивание — перемещение")
+            return
+        self.status.set(f"[{document.width}x{document.height}] {document.source.name}")
+
+    def close_tab(self, tab_id: str | None = None) -> None:
+        selected = tab_id if tab_id is not None else self.notebook.select()
+        tab = self.tabs.pop(selected, None)
+        if tab is None:
+            return
+        self.notebook.forget(selected)
+        tab[1].destroy()
+        if not self.tabs:
+            self.notebook.pack_forget()
+            self.empty_viewport.pack(fill="both", expand=True)
+        self._tab_changed()
 
     def _view_action(self, action: str) -> None:
         if action == "fit":
@@ -170,34 +188,54 @@ class PixelStudioApp(tk.Tk):
         )
         if not path:
             return
+        self.open_file(path)
+
+    def _open_dropped_files(self, paths: list[str]) -> None:
+        for path in paths:
+            if Path(path).suffix.lower() == ".json":
+                self.open_file(path)
+
+    def open_file(self, path: str | Path) -> None:
         try:
+            path = Path(path).resolve()
+            for tab_id, (opened_document, _) in self.tabs.items():
+                if opened_document.source.resolve() == path:
+                    self.notebook.select(tab_id)
+                    self.show_editor()
+                    self._tab_changed()
+                    return
             document = load_document(path)
             image = document.to_image()
         except (PixelFormatError, OSError, ValueError) as exc:
             messagebox.showerror("Ошибка чтения JSON", str(exc), parent=self)
             return
-        self.document = document
-        self.viewport.set_image(image)
-        self.values["width"].set(str(document.width) + " px")
-        self.values["height"].set(str(document.height) + " px")
-        self.values["colors"].set(str(document.used_color_count))
-        self.values["name"].set(document.name)
-        self.status.set(f"Загружен: {Path(path).name} · Масштаб: {self.viewport.zoom}×")
+        viewport = PixelViewport(self.notebook, self.settings.background_color)
+        viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
+        self.tabs[str(viewport)] = (document, viewport)
+        self.notebook.add(viewport, text=Path(path).name)
+        self.empty_viewport.pack_forget()
+        self.notebook.pack(fill="both", expand=True)
+        self.notebook.select(viewport)
+        self.show_editor()
+        self.update_idletasks()
+        viewport.set_image(image)
+        self._tab_changed()
 
     def export_png(self) -> None:
-        if self.document is None:
+        document = self.document
+        if document is None:
             messagebox.showinfo("Нет изображения", "Сначала загрузите JSON-файл.", parent=self)
             return
         destination = filedialog.asksaveasfilename(
             title="Сохранить PNG", defaultextension=".png",
-            initialfile=f"{self.document.source.stem}.png",
+            initialfile=f"{document.source.stem}.png",
             filetypes=[("PNG", "*.png")]
         )
         if not destination:
             return
         try:
-            save_png(self.document, destination)
+            save_png(document, destination)
         except OSError as exc:
             messagebox.showerror("Ошибка сохранения", str(exc), parent=self)
             return
-        self.status.set(f"Сохранено: {destination} · {self.document.width}×{self.document.height} px")
+        self._tab_changed()
