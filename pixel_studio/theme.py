@@ -41,7 +41,8 @@ def apply_theme(root):
     style.configure('TLabelframe', background=BG, bordercolor=BORDER, relief='solid')
     style.configure('TLabelframe.Label', background=BG, foreground=ACCENT_HOVER,
                     font=('Segoe UI Semibold', 10))
-    style.configure('Studio.TNotebook', background=BG, borderwidth=0, tabmargins=(8, 8, 0, 0))
+    style.configure('Studio.TNotebook', background=BG, borderwidth=0, bordercolor=BG,
+                    lightcolor=BG, darkcolor=BG, tabmargins=(8, 8, 0, 0))
     style.configure('Studio.TNotebook.Tab', padding=(15, 8), background=RAISED,
                     foreground=MUTED, bordercolor=BORDER, lightcolor=RAISED)
     style.map('Studio.TNotebook.Tab', background=[('selected', ACCENT), ('active', HOVER)],

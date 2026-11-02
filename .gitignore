@@ -27,6 +27,9 @@ export/
 *.jpeg
 *.gif
 *.webp
+!assets/
+!assets/icons/
+!assets/icons/*.png
 
 # Windows shortcuts
 *.lnk
@@ -36,3 +39,4 @@ export/
 .env.*
 !.env.example
 *.log
+*.ps1

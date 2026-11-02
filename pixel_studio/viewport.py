@@ -1,4 +1,7 @@
 import tkinter as tk
+import math
+
+from .editor import BLACK, TRANSPARENT
 
 from PIL import Image, ImageTk
 
@@ -11,10 +14,18 @@ class PixelViewport(tk.Frame):
         super().__init__(master, bg=background_color)
         self.canvas = tk.Canvas(self, bg=background_color, highlightthickness=0, cursor="fleur")
         self.canvas.pack(fill="both", expand=True)
+        self.editor = None
+        self.tool = "pencil"
+        self.color = BLACK
+        self.on_change = lambda: None
+        self.on_color = lambda color: None
+        self._gesture = None
+        self._last_pixel = None
         self._original: Image.Image | None = None
         self._preview: ImageTk.PhotoImage | None = None
         self._zoom = 12
         self._image_item: int | None = None
+        self._needs_center = False
         self._drag_origin: tuple[int, int] | None = None
         self._grid_width = 32
         self._grid_height = 32
@@ -62,6 +73,7 @@ class PixelViewport(tk.Frame):
     def set_image(self, image: Image.Image) -> None:
         self._original = image.convert("RGBA")
         self._zoom = min(self.MAX_ZOOM, max(self.MIN_ZOOM, min(16, 600 // max(image.size))))
+        self._needs_center = self.canvas.winfo_width() <= 1 or self.canvas.winfo_height() <= 1
         self._redraw(center=True)
 
     def zoom_in(self) -> None:
@@ -84,9 +96,9 @@ class PixelViewport(tk.Frame):
         self._redraw(center=True)
 
     def _bind_events(self) -> None:
-        self.canvas.bind("<ButtonPress-1>", self._start_pan)
-        self.canvas.bind("<B1-Motion>", self._pan)
-        self.canvas.bind("<ButtonRelease-1>", self._end_pan)
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._motion)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
         self.canvas.bind("<ButtonPress-2>", self._start_pan)
         self.canvas.bind("<B2-Motion>", self._pan)
         self.canvas.bind("<ButtonRelease-2>", self._end_pan)
@@ -97,6 +109,9 @@ class PixelViewport(tk.Frame):
     def _on_resize(self, event: tk.Event) -> None:
         if self._original is None:
             self.canvas.coords("placeholder", event.width / 2, event.height / 2)
+        elif self._needs_center and event.width > 1 and event.height > 1:
+            self._needs_center = False
+            self._redraw(center=True)
 
     def _redraw(self, center: bool = False, anchor: tuple[float, float] | None = None) -> None:
         if self._original is None:
@@ -114,6 +129,7 @@ class PixelViewport(tk.Frame):
                       (self.canvas.winfo_height() - scaled.height) / 2)
         self._image_item = self.canvas.create_image(*anchor, image=self._preview, anchor="nw", tags="artwork")
         self._draw_grid()
+        self._draw_selection()
 
     def _change_zoom(self, delta: int, focal: tuple[int, int] | None = None) -> None:
         if self._original is None:
@@ -136,6 +152,9 @@ class PixelViewport(tk.Frame):
         self._change_zoom(1 if event.delta > 0 else -1, (event.x, event.y))
 
     def _start_pan(self, event: tk.Event) -> None:
+        if self.editor is not None and self._gesture in ("pencil", "eraser"):
+            self.editor.commit()
+            self._gesture = None
         self._drag_origin = (event.x, event.y)
 
     def _pan(self, event: tk.Event) -> None:
@@ -146,3 +165,99 @@ class PixelViewport(tk.Frame):
 
     def _end_pan(self, event: tk.Event) -> None:
         self._drag_origin = None
+
+
+    def pixel_at(self, event):
+        x0, y0 = self.canvas.coords(self._image_item)
+        return math.floor((event.x - x0) / self._zoom), math.floor((event.y - y0) / self._zoom)
+
+    def refresh(self):
+        if self.editor is not None:
+            self._original = self.editor.document.to_image()
+            self._redraw()
+            self.on_change()
+
+    def _draw_selection(self):
+        self.canvas.delete("selection")
+        if self.editor is None or self.editor.selection is None:
+            return
+        x0, y0 = self.canvas.coords(self._image_item)
+        dx, dy = self.editor.move_offset
+        a, b, c, d = self.editor.selection
+        self.canvas.create_rectangle(x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom,
+                                     x0 + (c + dx) * self._zoom, y0 + (d + dy) * self._zoom,
+                                     outline="#ffffff", dash=(4, 4), width=2,
+                                     tags=("artwork", "selection"))
+
+    def _press(self, event):
+        self.canvas.focus_set()
+        if self.tool == "pan":
+            self._start_pan(event)
+            self._gesture = "pan"
+            return
+        if self.editor is None or self._image_item is None or self._drag_origin is not None:
+            return
+        point = self.pixel_at(event)
+        x, y = point
+        doc = self.editor.document
+        if not (0 <= x < doc.width and 0 <= y < doc.height):
+            return
+        if self.tool == "select":
+            selection = self.editor.selection
+            dx, dy = self.editor.move_offset
+            if selection and selection[0] + dx <= x < selection[2] + dx and selection[1] + dy <= y < selection[3] + dy:
+                self._gesture = "move"
+                self._move_start = self.editor.move_offset
+            else:
+                self.editor.finish_selection()
+                self.editor.select(point, point)
+                self._gesture = "select"
+            self._last_pixel = point
+        else:
+            self.editor.finish_selection()
+            if self.tool == "eyedropper":
+                self.on_color(doc.palette[doc.pixels[y][x]])
+            elif self.tool == "fill":
+                self.editor.begin()
+                self.editor.fill(x, y, self.color)
+                self.editor.commit()
+            else:
+                self.editor.begin()
+                self._gesture = self.tool
+                self._last_pixel = point
+                self.editor.stroke(point, point, TRANSPARENT if self.tool == "eraser" else self.color)
+        self.refresh()
+
+    def _motion(self, event):
+        if self._gesture == "pan":
+            self._pan(event)
+            return
+        if self.editor is None or self._gesture is None or self._drag_origin is not None:
+            return
+        point = self.pixel_at(event)
+        if self._gesture in ("pencil", "eraser"):
+            self.editor.stroke(self._last_pixel, point, TRANSPARENT if self._gesture == "eraser" else self.color)
+            self._last_pixel = point
+        elif self._gesture == "select":
+            self.editor.select(self._last_pixel, point)
+        elif self._gesture == "move":
+            self.editor.preview_move(point[0] - self._last_pixel[0] + self._move_start[0],
+                                     point[1] - self._last_pixel[1] + self._move_start[1])
+        self.refresh()
+
+    def _release(self, event):
+        if self._gesture == "pan":
+            self._end_pan(event)
+        elif self.editor is not None and self._gesture in ("pencil", "eraser"):
+            self._motion(event)
+            self.editor.commit()
+            self.refresh()
+        elif self._gesture in ("select", "move"):
+            self._motion(event)
+        self._gesture = None
+
+    def finish(self, cancel=False):
+        self._gesture = None
+        if self.editor is not None:
+            self.editor.finish_selection(cancel)
+            self.refresh()

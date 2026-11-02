@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image
@@ -11,7 +11,8 @@ class PixelDocument:
     palette: dict[str, tuple[int, int, int, int]]
     pixels: tuple[str, ...]
     name: str
-    source: Path
+    source: Path | None
+    metadata: dict = field(default_factory=dict)
 
     @property
     def used_color_count(self) -> int:

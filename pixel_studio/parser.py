@@ -65,4 +65,41 @@ def load_document(path: str | Path) -> PixelDocument:
     name = data.get("name", data.get("fileName", path.stem))
     if not isinstance(name, str) or not name.strip():
         raise PixelFormatError("name должен быть непустой строкой.")
-    return PixelDocument(width, height, palette, tuple(rows), name.strip(), path)
+    return PixelDocument(width, height, palette, tuple(rows), name.strip(), path, data)
+
+
+def document_data(document: PixelDocument) -> dict:
+    """Preserve unknown fields and original color spelling where possible."""
+    data = dict(document.metadata)
+    original = data.get("palette", {})
+    palette = {}
+    for symbol, color in document.palette.items():
+        previous = original.get(symbol)
+        if previous is not None and _parse_color(previous, symbol) == color:
+            palette[symbol] = previous
+        else:
+            palette[symbol] = ("transparent" if color == (0, 0, 0, 0) else
+                               "#" + "".join(f"{v:02X}" for v in color[:3 if color[3] == 255 else 4]))
+    data.update(width=document.width, height=document.height, palette=palette,
+                pixels=list(document.pixels))
+    if "name" not in data and "fileName" not in data:
+        data["name"] = document.name
+    return data
+
+
+def save_document(document: PixelDocument, path: str | Path) -> None:
+    # Replace only after a complete write; a failed write leaves the source intact.
+    import os
+    import tempfile
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(document_data(document), stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
