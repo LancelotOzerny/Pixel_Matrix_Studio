@@ -12,6 +12,7 @@ class EditorSettings:
     grid_height: int = 32
     grid_color: str = "#aaa"
     checkerboard_background: bool = True
+    recent_files: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for color in (self.background_color, self.grid_color):
@@ -22,6 +23,9 @@ class EditorSettings:
                 raise ValueError("Ширина и высота сетки должны быть положительными целыми числами.")
         if type(self.checkerboard_background) is not bool:
             raise ValueError("Параметр шахматного фона должен быть булевым значением.")
+        if not isinstance(self.recent_files, (list, tuple)) or any(not isinstance(path, str) for path in self.recent_files):
+            raise ValueError("Список недавних файлов должен содержать пути строками.")
+        object.__setattr__(self, "recent_files", tuple(self.recent_files[:10]))
 
 
 class SettingsStore:

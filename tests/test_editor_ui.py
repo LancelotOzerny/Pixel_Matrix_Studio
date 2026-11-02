@@ -97,6 +97,27 @@ class EditorUITests(unittest.TestCase):
         self.assertIsNone(self.view._refresh_id)
         self.assertEqual([self.app.document.to_image().getpixel((x, 0)) for x in range(4)], [BLACK] * 4)
 
+    def test_create_document_and_recent_file_menu(self):
+        self.app._create_document(2, 3)
+        self.assertEqual(self.app.document.width, 2)
+        self.assertEqual(self.app.document.height, 3)
+        self.assertIsNone(self.app.document.source)
+        self.assertEqual(set(self.app.document.to_image().getdata()), {TRANSPARENT})
+        paths = []
+        for index in range(12):
+            path = Path(self.directory.name) / f'recent-{index}.json'
+            path.write_text(self.path.read_text(encoding='utf-8'), encoding='utf-8')
+            self.app._add_recent_file(path)
+            paths.append(path.resolve())
+        self.assertEqual(self.app.settings.recent_files, tuple(str(path) for path in reversed(paths[-10:])))
+        self.app._populate_recent_menu()
+        self.assertEqual(self.app.recent_menu.index('end'), 9)
+        self.assertIn('recent-11.json', self.app.recent_menu.entrycget(0, 'label'))
+        missing = Path(self.directory.name) / 'missing.json'
+        with patch('pixel_studio.app.messagebox.showerror') as show_error:
+            self.app.open_recent(missing)
+        show_error.assert_called_once()
+
     def test_selection_keys_and_single_history_action(self):
         self.app.select_tool('select')
         self.drag((0, 0), (1, 1))

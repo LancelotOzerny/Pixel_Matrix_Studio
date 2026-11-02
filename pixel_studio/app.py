@@ -14,7 +14,7 @@ from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
 from .settings import EditorSettings, SettingsStore
 from .viewport import PixelViewport
-from .theme import apply_theme, BG, PANEL, RAISED, BORDER, TEXT, MUTED, ACCENT, ACCENT_HOVER
+from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER
 
 
 class PixelStudioApp(tk.Tk):
@@ -68,13 +68,14 @@ class PixelStudioApp(tk.Tk):
         ttk.Label(brand, text='◆', foreground=ACCENT_HOVER,
                   background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
         ttk.Label(brand, text='Pixel Forge', style='Title.TLabel').pack(side='left')
+        self.file_menu = self._popup_menu()
+        self.recent_menu = self._popup_menu()
+        self.export_menu = self._popup_menu()
+        self.export_menu.add_command(label='PNG', command=self.export_png)
+        self.file_menu_button = ttk.Button(self.header, text='Файл  ▾', style='Toolbar.TButton',
+                                           command=self._show_file_menu)
+        self.file_menu_button.pack(side='left', padx=2, pady=9)
         groups = [
-            ('Файл', [('Открыть JSON…     Ctrl+O', self.load_file),
-                      ('Сохранить JSON     Ctrl+S', self.save_file),
-                      ('Сохранить JSON как…     Ctrl+Shift+S', lambda: self.save_file(save_as=True)),
-                      ('Сохранить PNG…', self.export_png),
-                      ('Закрыть вкладку     Ctrl+W', self.close_tab),
-                      (None, None), ('Выход', self.request_exit)]),
             ('Редактор', [('Отменить     Ctrl+Z', lambda: self.history_action('undo')),
                            ('Повторить     Ctrl+Y', lambda: self.history_action('redo')),
                            ('Настройки', self.show_settings)]),
@@ -88,9 +89,7 @@ class PixelStudioApp(tk.Tk):
         for title, items in groups:
             button = ttk.Button(self.header, text=title + '  ▾', style='Toolbar.TButton')
             button.pack(side='left', padx=2, pady=9)
-            menu = tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
-                           activeforeground='#ffffff', bd=1, relief='flat',
-                           font=('Segoe UI', 10))
+            menu = self._popup_menu()
             for item in items:
                 label, action = item[:2]
                 if label is None:
@@ -115,6 +114,37 @@ class PixelStudioApp(tk.Tk):
         }.items():
             self.bind(sequence, lambda event, action=action: self._shortcut(action))
         self.bind('<KeyPress>', self._physical_shortcut)
+
+    def _popup_menu(self):
+        return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
+                       activeforeground='#ffffff', bd=1, relief='flat', font=('Segoe UI', 10))
+
+    def _show_file_menu(self):
+        self._populate_recent_menu()
+        self.file_menu.delete(0, 'end')
+        self.file_menu.add_command(label='Создать', command=self.create_document)
+        self.file_menu.add_command(label='Открыть     Ctrl+O', command=self.load_file)
+        self.file_menu.add_cascade(label='Недавнее', menu=self.recent_menu)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label='Сохранить     Ctrl+S', command=self.save_file)
+        self.file_menu.add_command(label='Сохранить как…     Ctrl+Shift+S',
+                                   command=lambda: self.save_file(save_as=True))
+        self.file_menu.add_separator()
+        self.file_menu.add_cascade(label='Экспорт изображения', menu=self.export_menu)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label='Выход', command=self.request_exit)
+        self.file_menu.tk_popup(self.file_menu_button.winfo_rootx(),
+                                self.file_menu_button.winfo_rooty() + self.file_menu_button.winfo_height())
+
+    def _populate_recent_menu(self):
+        self.recent_menu.delete(0, 'end')
+        if not self.settings.recent_files:
+            self.recent_menu.add_command(label='Нет недавних файлов', state='disabled')
+            return
+        for raw_path in self.settings.recent_files:
+            path = Path(raw_path)
+            label = f'{path.name} — {path.parent}'
+            self.recent_menu.add_command(label=label, command=lambda path=path: self.open_recent(path))
 
     def _physical_shortcut(self, event):
         # Windows virtual key codes remain stable under Russian keyboard layouts.
@@ -142,22 +172,6 @@ class PixelStudioApp(tk.Tk):
         container = ttk.Frame(self)
         self.editor_frame = container
         container.pack(fill='both', expand=True)
-
-        toolbar = ttk.Frame(container, style='Header.TFrame')
-        toolbar.pack(fill='x', pady=(1, 0))
-        ttk.Button(toolbar, text='＋  Открыть JSON', style='Accent.TButton',
-                   command=self.load_file).pack(side='left', padx=(12, 5), pady=9)
-        ttk.Button(toolbar, text='↓  Экспорт PNG', style='Toolbar.TButton',
-                   command=self.export_png).pack(side='left', padx=5)
-        ttk.Label(toolbar, text='│', background=PANEL, foreground=BORDER).pack(side='left', padx=9)
-        for label, action in [('−', lambda: self.viewport.zoom_out()),
-                              ('＋', lambda: self.viewport.zoom_in()),
-                              ('Вписать', lambda: self._view_action('fit')),
-                              ('Центр', lambda: self._view_action('center'))]:
-            ttk.Button(toolbar, text=label, style='Toolbar.TButton',
-                       command=action).pack(side='left', padx=2)
-        ttk.Button(toolbar, text='⚙  Настройки', style='Toolbar.TButton',
-                   command=self.show_settings).pack(side='right', padx=12)
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
@@ -326,25 +340,93 @@ class PixelStudioApp(tk.Tk):
             return
         self.open_file(path)
 
+    def create_document(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title('Создать изображение')
+        dialog.configure(bg=BG)
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.geometry(f'+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 80}')
+        form = ttk.Frame(dialog, padding=18)
+        form.pack(fill='both', expand=True)
+        ttk.Label(form, text='Новое изображение', style='Section.TLabel').grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 14))
+        width = tk.StringVar(value='16')
+        height = tk.StringVar(value='16')
+        ttk.Label(form, text='Ширина, px').grid(row=1, column=0, sticky='w', padx=(0, 10), pady=4)
+        width_input = ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=width)
+        width_input.grid(row=1, column=1, sticky='ew', pady=4)
+        ttk.Label(form, text='Высота, px').grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
+        ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=height).grid(row=2, column=1, sticky='ew', pady=4)
+
+        def submit():
+            try:
+                image_width, image_height = int(width.get()), int(height.get())
+                if not (1 <= image_width <= 4096 and 1 <= image_height <= 4096 and image_width * image_height <= 2_000_000):
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror('Создать изображение',
+                                     'Укажите размеры от 1 до 4096 пикселей и не более 2 000 000 пикселей всего.',
+                                     parent=dialog)
+                return
+            dialog.destroy()
+            self._create_document(image_width, image_height)
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=3, column=0, columnspan=2, sticky='e', pady=(14, 0))
+        ttk.Button(buttons, text='Отмена', command=dialog.destroy).pack(side='right')
+        ttk.Button(buttons, text='Создать', style='Accent.TButton', command=submit).pack(side='right', padx=(0, 8))
+        dialog.bind('<Return>', lambda event: submit())
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+        width_input.focus_set()
+
+    def _create_document(self, width: int, height: int) -> None:
+        document = PixelDocument(width, height, {'.': (0, 0, 0, 0)},
+                                 tuple('.' * width for _ in range(height)), 'Безымянное', None)
+        self._show_document(document)
+
     def _open_dropped_files(self, paths: list[str]) -> None:
         for path in paths:
             if Path(path).suffix.lower() == ".json":
                 self.open_file(path)
+
+    def open_recent(self, path: str | Path) -> None:
+        path = Path(path)
+        if not path.is_file():
+            messagebox.showerror('Файл не найден', f'Файл не найден:\n{path}', parent=self)
+            return
+        self.open_file(path)
+
+    def _add_recent_file(self, path: Path) -> None:
+        normalized = str(path.resolve())
+        recent = [entry for entry in self.settings.recent_files if entry.casefold() != normalized.casefold()]
+        recent.insert(0, normalized)
+        self.settings = replace(self.settings, recent_files=tuple(recent[:10]))
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            pass
 
     def open_file(self, path: str | Path) -> None:
         try:
             path = Path(path).resolve()
             for tab_id, (opened_document, _) in self.tabs.items():
                 if opened_document.source and opened_document.source.resolve() == path:
+                    self._add_recent_file(path)
                     self.notebook.select(tab_id)
                     self.show_editor()
                     self._tab_changed()
                     return
             document = load_document(path)
-            image = document.to_image()
         except (PixelFormatError, OSError, ValueError) as exc:
             messagebox.showerror("Ошибка чтения JSON", str(exc), parent=self)
             return
+        self._add_recent_file(path)
+        self._show_document(document)
+
+    def _show_document(self, document: PixelDocument) -> None:
+        image = document.to_image()
         viewport = PixelViewport(self.notebook, self.settings.background_color)
         viewport.set_checkerboard(self.settings.checkerboard_background)
         viewport.editor = Editor(document)
@@ -354,7 +436,7 @@ class PixelStudioApp(tk.Tk):
         viewport.on_color = self.select_color
         viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
         self.tabs[str(viewport)] = (document, viewport)
-        self.notebook.add(viewport, text=Path(path).name)
+        self.notebook.add(viewport, text=document.source.name if document.source else document.name)
         self.empty_viewport.pack_forget()
         self.notebook.pack(fill="both", expand=True)
         self.notebook.select(viewport)

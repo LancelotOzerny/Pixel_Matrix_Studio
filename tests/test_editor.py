@@ -32,6 +32,11 @@ class EditorTests(unittest.TestCase):
             store.save(EditorSettings(checkerboard_background=False))
             self.assertFalse(store.load().checkerboard_background)
 
+    def test_recent_files_setting_is_limited_and_backwards_compatible(self):
+        self.assertEqual(EditorSettings().recent_files, ())
+        settings = EditorSettings(recent_files=[str(index) for index in range(12)])
+        self.assertEqual(settings.recent_files, tuple(str(index) for index in range(10)))
+
     def test_continuous_stroke_is_one_undo_step(self):
         editor = Editor(document())
         before = editor.document
