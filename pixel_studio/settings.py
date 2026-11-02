@@ -1,8 +1,24 @@
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+
+DEFAULT_HOTKEYS = {
+    "export_png": "",
+    "toggle_checkerboard": "Ctrl+G",
+    "fit_image": "",
+    "center_image": "",
+    "zoom_in": "Ctrl++",
+    "zoom_out": "Ctrl+-",
+    "select": "M",
+    "pencil": "B",
+    "eraser": "E",
+    "fill": "G",
+    "eyedropper": "I",
+    "pan": "V",
+}
 
 
 @dataclass(frozen=True)
@@ -13,6 +29,7 @@ class EditorSettings:
     grid_color: str = "#aaa"
     checkerboard_background: bool = True
     recent_files: tuple[str, ...] = ()
+    hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
 
     def __post_init__(self) -> None:
         for color in (self.background_color, self.grid_color):
@@ -26,6 +43,12 @@ class EditorSettings:
         if not isinstance(self.recent_files, (list, tuple)) or any(not isinstance(path, str) for path in self.recent_files):
             raise ValueError("Список недавних файлов должен содержать пути строками.")
         object.__setattr__(self, "recent_files", tuple(self.recent_files[:10]))
+        if not isinstance(self.hotkeys, dict) or any(not isinstance(key, str) or not isinstance(value, str)
+                                                     for key, value in self.hotkeys.items()):
+            raise ValueError("Горячие клавиши должны быть словарём строк.")
+        hotkeys = dict(DEFAULT_HOTKEYS)
+        hotkeys.update({key: value.strip() for key, value in self.hotkeys.items() if key in hotkeys})
+        object.__setattr__(self, "hotkeys", hotkeys)
 
 
 class SettingsStore:

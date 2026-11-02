@@ -32,7 +32,7 @@ def apply_theme(root):
     style.configure('Accent.TButton', background=ACCENT, foreground='#fff6e8',
                     bordercolor=ACCENT, padding=(12, 8))
     style.map('Accent.TButton', background=[('active', ACCENT_HOVER), ('pressed', ACCENT)])
-    style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL, padding=(10, 6))
+    style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])
     style.configure('TEntry', fieldbackground=RAISED, foreground=TEXT, insertcolor=TEXT,
                     bordercolor=BORDER, padding=5)

@@ -118,6 +118,56 @@ class EditorUITests(unittest.TestCase):
             self.app.open_recent(missing)
         show_error.assert_called_once()
 
+    def test_ctrl_n_opens_create_dialog(self):
+        with patch.object(self.app, 'create_document') as create_document:
+            event = SimpleNamespace(keycode=78, state=4)
+            self.assertEqual(self.app._physical_shortcut(event), 'break')
+        create_document.assert_called_once()
+
+    def test_settings_open_in_separate_window_and_apply_appearance(self):
+        self.app.show_settings()
+        self.app.update()
+        window = self.app.settings_window
+        self.assertIsNotNone(window)
+        self.assertNotEqual(str(window), str(self.app))
+        self.assertAlmostEqual(window.winfo_rootx() + window.winfo_width() / 2,
+                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=1)
+        self.assertAlmostEqual(window.winfo_rooty() + window.winfo_height() / 2,
+                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=1)
+        self.assertTrue(self.app.editor_frame.winfo_ismapped())
+        self.assertIn('appearance', self.app._settings_category_buttons)
+        self.app.setting_values['background_color'].set('#20222E')
+        self.app.setting_values['grid_width'].set('4')
+        self.app.setting_values['grid_height'].set('5')
+        self.app.setting_values['grid_color'].set('#45404A')
+        self.app._settings_checkerboard.set(False)
+        self.app.save_settings()
+        self.assertIsNone(self.app.settings_window)
+        self.assertEqual(self.app.settings.background_color, '#20222E')
+        self.assertEqual((self.app.settings.grid_width, self.app.settings.grid_height), (4, 5))
+        self.assertFalse(self.app.settings.checkerboard_background)
+        self.assertFalse(self.app.checkerboard_enabled.get())
+
+    def test_hotkey_settings_and_tooltip(self):
+        self.assertEqual(self.app.tool_tooltips['eraser'].text, 'Ластик (E)')
+        self.app.show_settings('hotkeys')
+        self.app.update()
+        self.assertEqual(self.app._settings_hotkeys['toggle_checkerboard'].get(), 'Ctrl+G')
+        self.assertEqual(self.app._settings_hotkeys['zoom_in'].get(), 'Ctrl++')
+        canvas = self.app._settings_content_canvas
+        before = canvas.yview()
+        event = SimpleNamespace(x_root=canvas.winfo_rootx() + 10, y_root=canvas.winfo_rooty() + 10, delta=-120)
+        self.assertEqual(self.app._scroll_settings_content(event), 'break')
+        self.assertGreater(canvas.yview()[0], before[0])
+        self.app._settings_hotkeys['eraser'].set('Q')
+        self.app.save_settings()
+        self.assertEqual(self.app.settings.hotkeys['eraser'], 'Q')
+        self.assertEqual(self.app.tool_tooltips['eraser'].text, 'Ластик (Q)')
+        self.app.select_tool('pencil')
+        event = SimpleNamespace(widget=self.view.canvas, keycode=81, keysym='q', state=0)
+        self.assertEqual(self.app._hotkey_pressed(event), 'break')
+        self.assertEqual(self.app.active_tool, 'eraser')
+
     def test_selection_keys_and_single_history_action(self):
         self.app.select_tool('select')
         self.drag((0, 0), (1, 1))

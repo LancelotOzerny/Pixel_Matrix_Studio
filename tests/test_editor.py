@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from pixel_studio.editor import Editor, BLACK, TRANSPARENT, line_points
 from pixel_studio.model import PixelDocument
 from pixel_studio.parser import load_document, save_document, document_data
-from pixel_studio.settings import EditorSettings, SettingsStore
+from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from pixel_studio.exporter import save_png
 
 RED = (255, 0, 0, 255)
@@ -36,6 +36,12 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(EditorSettings().recent_files, ())
         settings = EditorSettings(recent_files=[str(index) for index in range(12)])
         self.assertEqual(settings.recent_files, tuple(str(index) for index in range(10)))
+
+    def test_hotkeys_merge_with_defaults(self):
+        settings = EditorSettings(hotkeys={'eraser': 'Q', 'unknown': 'X'})
+        self.assertEqual(settings.hotkeys['eraser'], 'Q')
+        self.assertEqual(settings.hotkeys['pencil'], DEFAULT_HOTKEYS['pencil'])
+        self.assertNotIn('unknown', settings.hotkeys)
 
     def test_continuous_stroke_is_one_undo_step(self):
         editor = Editor(document())

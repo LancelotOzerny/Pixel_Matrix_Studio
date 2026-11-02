@@ -12,7 +12,7 @@ from .file_drop import FileDropTarget
 from .model import PixelDocument
 from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
-from .settings import EditorSettings, SettingsStore
+from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .viewport import PixelViewport
 from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER
 
@@ -31,6 +31,8 @@ class PixelStudioApp(tk.Tk):
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
         self.checkerboard_enabled = tk.BooleanVar(value=self.settings.checkerboard_background)
+        self.tool_titles: dict[str, str] = {}
+        self.tool_tooltips: dict[str, Tooltip] = {}
         self._make_menu()
         self._make_ui()
         self._make_settings_ui()
@@ -101,6 +103,7 @@ class PixelStudioApp(tk.Tk):
             button.configure(command=lambda b=button, m=menu: m.tk_popup(
                 b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
         self.bind_all('<Control-o>', lambda event: self.load_file())
+        self.bind_all('<Control-n>', lambda event: self.create_document())
         self.bind_all('<Control-w>', lambda event: self.close_tab())
         for sequence, action in {
             '<Control-s>': self.save_file,
@@ -114,6 +117,7 @@ class PixelStudioApp(tk.Tk):
         }.items():
             self.bind(sequence, lambda event, action=action: self._shortcut(action))
         self.bind('<KeyPress>', self._physical_shortcut)
+        self.bind('<KeyPress>', self._hotkey_pressed, add='+')
 
     def _popup_menu(self):
         return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
@@ -122,7 +126,7 @@ class PixelStudioApp(tk.Tk):
     def _show_file_menu(self):
         self._populate_recent_menu()
         self.file_menu.delete(0, 'end')
-        self.file_menu.add_command(label='Создать', command=self.create_document)
+        self.file_menu.add_command(label='Создать     Ctrl+N', command=self.create_document)
         self.file_menu.add_command(label='Открыть     Ctrl+O', command=self.load_file)
         self.file_menu.add_cascade(label='Недавнее', menu=self.recent_menu)
         self.file_menu.add_separator()
@@ -157,12 +161,63 @@ class PixelStudioApp(tk.Tk):
             89: lambda: self.history_action('redo'),
             68: lambda: self.viewport.finish(),
             79: self.load_file,
+            78: self.create_document,
             87: self.close_tab,
         }
         action = actions.get(event.keycode)
         if action:
             return self._shortcut(action)
         return None
+
+    @staticmethod
+    def _canonical_hotkey(value: str) -> str:
+        return value.replace(' ', '').upper().replace('CONTROL+', 'CTRL+')
+
+    def _event_hotkey(self, event) -> str:
+        if sys.platform == 'win32' and 65 <= event.keycode <= 90:
+            key = chr(event.keycode)
+        elif sys.platform == 'win32' and event.keycode == 187:
+            key = '+'
+        elif sys.platform == 'win32' and event.keycode == 189:
+            key = '-'
+        else:
+            key = event.keysym.upper()
+        if key in ('PLUS', 'EQUAL'):
+            key = '+'
+        elif key == 'MINUS':
+            key = '-'
+        return ('CTRL+' if event.state & 4 else '') + key
+
+    def _hotkey_pressed(self, event):
+        if event.widget.winfo_class() in {'Entry', 'TEntry', 'Spinbox', 'TSpinbox'}:
+            return None
+        hotkey = self._event_hotkey(event)
+        for action, binding in self.settings.hotkeys.items():
+            if binding and self._canonical_hotkey(binding) == hotkey:
+                self._run_hotkey_action(action)
+                return 'break'
+        return None
+
+    def _run_hotkey_action(self, action: str) -> None:
+        actions = {
+            'export_png': self.export_png,
+            'toggle_checkerboard': self._toggle_checkerboard_from_hotkey,
+            'fit_image': lambda: self._view_action('fit'),
+            'center_image': lambda: self._view_action('center'),
+            'zoom_in': self.viewport.zoom_in,
+            'zoom_out': self.viewport.zoom_out,
+            'select': lambda: self.select_tool('select'),
+            'pencil': lambda: self.select_tool('pencil'),
+            'eraser': lambda: self.select_tool('eraser'),
+            'fill': lambda: self.select_tool('fill'),
+            'eyedropper': lambda: self.select_tool('eyedropper'),
+            'pan': lambda: self.select_tool('pan'),
+        }
+        actions[action]()
+
+    def _toggle_checkerboard_from_hotkey(self) -> None:
+        self.checkerboard_enabled.set(not self.checkerboard_enabled.get())
+        self.toggle_checkerboard()
 
     def _shortcut(self, action):
         action()
@@ -196,44 +251,29 @@ class PixelStudioApp(tk.Tk):
                                     command=lambda tool=tool: self.select_tool(tool))
             button.pack(pady=3)
             self.tool_buttons[tool] = button
-            Tooltip(button, title)
+            self.tool_titles[tool] = title
+            self.tool_tooltips[tool] = Tooltip(button, title)
         self.tool_panel.attach(self.empty_viewport.canvas)
 
         self.select_tool(self.active_tool)
+        self._update_tooltips()
         self.palette_panel.update_colors(None, self.current_color)
         self.status = tk.StringVar(value='Откройте JSON  •  Колёсико — масштаб  •  Перетаскивание — перемещение')
         ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
 
     def _make_settings_ui(self) -> None:
-        self.settings_frame = ttk.Frame(self, padding=24)
-        ttk.Label(self.settings_frame, text="Настройки", style="Section.TLabel").pack(anchor="w", pady=(0, 16))
-        customization = ttk.LabelFrame(self.settings_frame, text="Кастомизация", padding=12)
-        customization.pack(fill="x")
-        self.setting_values = {
-            key: tk.StringVar() for key in ("background_color", "grid_width", "grid_height", "grid_color")
-        }
+        self.settings_window: tk.Toplevel | None = None
+        self.setting_values: dict[str, tk.StringVar] = {}
+        self._settings_checkerboard: tk.BooleanVar | None = None
+        self._settings_category_content: ttk.Frame | None = None
+        self._settings_content_canvas: tk.Canvas | None = None
+        self._settings_category_buttons: dict[str, ttk.Button] = {}
+        self._settings_hotkeys: dict[str, tk.StringVar] = {}
 
-        background = ttk.LabelFrame(customization, text="Фон", padding=10)
-        background.pack(fill="x", pady=(0, 12))
-        self._make_color_setting(background, "Цвет фона", "background_color")
-
-        grid = ttk.LabelFrame(customization, text="Сетка", padding=10)
-        grid.pack(fill="x")
-        size_row = ttk.Frame(grid)
-        size_row.pack(fill="x", pady=(0, 8))
-        ttk.Label(size_row, text="Размер сетки").pack(side="left", padx=(0, 12))
-        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
-                    textvariable=self.setting_values["grid_width"]).pack(side="left")
-        ttk.Label(size_row, text=" × ").pack(side="left")
-        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
-                    textvariable=self.setting_values["grid_height"]).pack(side="left")
-        ttk.Label(size_row, text=" пикселей").pack(side="left")
-        self._make_color_setting(grid, "Цвет линии", "grid_color")
-
-        buttons = ttk.Frame(self.settings_frame)
-        buttons.pack(fill="x", pady=16)
-        ttk.Button(buttons, text="Сохранить", command=self.save_settings).pack(side="left")
-        ttk.Button(buttons, text="Назад", command=self.show_editor).pack(side="left", padx=8)
+    def _update_tooltips(self) -> None:
+        for tool, tooltip in self.tool_tooltips.items():
+            hotkey = self.settings.hotkeys.get(tool, '')
+            tooltip.text = f'{self.tool_titles[tool]} ({hotkey})' if hotkey else self.tool_titles[tool]
 
     def _make_color_setting(self, parent: ttk.Frame, label: str, key: str) -> None:
         row = ttk.Frame(parent)
@@ -248,19 +288,177 @@ class PixelStudioApp(tk.Tk):
             self.winfo_rgb(current)
         except tk.TclError:
             current = getattr(self.settings, key)
-        _, color = colorchooser.askcolor(color=current, parent=self, title="Выбрать цвет")
+        _, color = colorchooser.askcolor(color=current, parent=self.settings_window or self, title="Выбрать цвет")
         if color:
             self.setting_values[key].set(color)
 
-    def show_settings(self) -> None:
-        for key, variable in self.setting_values.items():
-            variable.set(str(getattr(self.settings, key)))
-        self.editor_frame.pack_forget()
-        self.settings_frame.pack(fill="both", expand=True)
+    def show_settings(self, category: str = 'appearance') -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self._show_settings_category(category)
+            self.settings_window.deiconify()
+            self.settings_window.lift()
+            self.settings_window.focus_force()
+            return
+
+        window = tk.Toplevel(self)
+        self.settings_window = window
+        window.title('Настройки')
+        window.geometry('780x500')
+        window.minsize(620, 380)
+        window.transient(self)
+        window.protocol('WM_DELETE_WINDOW', self._close_settings)
+        window.update_idletasks()
+        self._center_settings_window()
+
+        self.setting_values = {
+            key: tk.StringVar(master=window, value=str(getattr(self.settings, key)))
+            for key in ('background_color', 'grid_width', 'grid_height', 'grid_color')
+        }
+        self._settings_checkerboard = tk.BooleanVar(master=window, value=self.settings.checkerboard_background)
+        self._settings_hotkeys = {
+            action: tk.StringVar(master=window, value=self.settings.hotkeys.get(action, default))
+            for action, default in DEFAULT_HOTKEYS.items()
+        }
+
+        main = ttk.Frame(window)
+        main.pack(fill='both', expand=True)
+        navigation = ttk.Frame(main, style='Panel.TFrame', width=190)
+        navigation.pack(side='left', fill='y')
+        navigation.pack_propagate(False)
+        ttk.Label(navigation, text='Категории', background=PANEL, foreground=ACCENT_HOVER,
+                  font=('Segoe UI Semibold', 11)).pack(anchor='w', padx=14, pady=(16, 8))
+        category_scroll = ttk.Scrollbar(navigation, orient='vertical')
+        category_scroll.pack(side='right', fill='y', pady=(0, 12))
+        category_canvas = tk.Canvas(navigation, bg=PANEL, highlightthickness=0,
+                                    yscrollcommand=category_scroll.set)
+        category_canvas.pack(fill='both', expand=True, padx=(6, 0), pady=(0, 12))
+        category_scroll.configure(command=category_canvas.yview)
+        category_list = tk.Frame(category_canvas, bg=PANEL)
+        category_list_item = category_canvas.create_window((0, 0), window=category_list, anchor='nw')
+        category_list.bind('<Configure>', lambda event: category_canvas.configure(scrollregion=category_canvas.bbox('all')))
+        category_canvas.bind('<Configure>', lambda event: category_canvas.itemconfigure(category_list_item, width=event.width))
+        category_canvas.bind('<MouseWheel>',
+                             lambda event: category_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units'))
+        self._settings_category_buttons = {}
+        button = ttk.Button(category_list, text='Оформление', style='Toolbar.TButton',
+                            command=lambda: self._show_settings_category('appearance'))
+        button.pack(fill='x', pady=3)
+        self._settings_category_buttons['appearance'] = button
+        hotkeys_button = ttk.Button(category_list, text='Горячие клавиши', style='Toolbar.TButton',
+                                    command=lambda: self._show_settings_category('hotkeys'))
+        hotkeys_button.pack(fill='x', pady=3)
+        self._settings_category_buttons['hotkeys'] = hotkeys_button
+
+        ttk.Separator(main, orient='vertical').pack(side='left', fill='y')
+        right = ttk.Frame(main, padding=24)
+        right.pack(side='left', fill='both', expand=True)
+        content_scroll = ttk.Scrollbar(right, orient='vertical')
+        content_scroll.pack(side='right', fill='y')
+        content_canvas = tk.Canvas(right, bg=BG, highlightthickness=0,
+                                   yscrollcommand=content_scroll.set)
+        content_canvas.pack(fill='both', expand=True)
+        content_scroll.configure(command=content_canvas.yview)
+        settings_content = ttk.Frame(content_canvas)
+        content_item = content_canvas.create_window((0, 0), window=settings_content, anchor='nw')
+        settings_content.bind('<Configure>',
+                              lambda event: content_canvas.configure(scrollregion=content_canvas.bbox('all')))
+        content_canvas.bind('<Configure>', lambda event: content_canvas.itemconfigure(content_item, width=event.width))
+        self._settings_content_canvas = content_canvas
+        content_canvas.bind('<MouseWheel>', self._scroll_settings_content)
+        window.bind('<MouseWheel>', self._scroll_settings_content, add='+')
+        self._settings_category_content = settings_content
+        footer = ttk.Frame(right)
+        footer.pack(fill='x', pady=(16, 0))
+        ttk.Button(footer, text='Отмена', command=self._close_settings).pack(side='right')
+        ttk.Button(footer, text='Сохранить', style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
+        self._show_settings_category(category)
+
+    def _center_settings_window(self) -> None:
+        window = self.settings_window
+        if window is None or not window.winfo_exists():
+            return
+        window.update_idletasks()
+        target_x = self.winfo_rootx() + (self.winfo_width() - window.winfo_width()) // 2
+        target_y = self.winfo_rooty() + (self.winfo_height() - window.winfo_height()) // 2
+        frame_x = window.winfo_rootx() - window.winfo_x()
+        frame_y = window.winfo_rooty() - window.winfo_y()
+        window.geometry(f'+{max(0, target_x - frame_x)}+{max(0, target_y - frame_y)}')
+
+    def _scroll_settings_content(self, event):
+        canvas = self._settings_content_canvas
+        if canvas is None:
+            return None
+        if canvas.winfo_rootx() <= event.x_root < canvas.winfo_rootx() + canvas.winfo_width() and \
+           canvas.winfo_rooty() <= event.y_root < canvas.winfo_rooty() + canvas.winfo_height():
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+            return 'break'
+        return None
+
+    def _show_settings_category(self, category: str) -> None:
+        if self._settings_category_content is None:
+            return
+        for child in self._settings_category_content.winfo_children():
+            child.destroy()
+        if self._settings_content_canvas is not None:
+            self._settings_content_canvas.yview_moveto(0)
+        for name, button in self._settings_category_buttons.items():
+            button.configure(style='Accent.TButton' if name == category else 'Toolbar.TButton')
+        if category == 'hotkeys':
+            self._show_hotkey_settings(self._settings_category_content)
+            return
+        if category != 'appearance':
+            return
+        content = self._settings_category_content
+        ttk.Label(content, text='Оформление', style='Section.TLabel').pack(anchor='w', pady=(0, 16))
+        image = ttk.LabelFrame(content, text='Изображение', padding=12)
+        image.pack(fill='x', pady=(0, 12))
+        self._make_color_setting(image, 'Фон', 'background_color')
+        ttk.Checkbutton(image, text='Включить шахматную сетку',
+                        variable=self._settings_checkerboard).pack(anchor='w', pady=(10, 0))
+        grid = ttk.LabelFrame(content, text='Сетка', padding=12)
+        grid.pack(fill='x')
+        size_row = ttk.Frame(grid)
+        size_row.pack(fill='x', pady=(0, 8))
+        ttk.Label(size_row, text='Размер').pack(side='left', padx=(0, 12))
+        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
+                    textvariable=self.setting_values['grid_width']).pack(side='left')
+        ttk.Label(size_row, text=' × ').pack(side='left')
+        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
+                    textvariable=self.setting_values['grid_height']).pack(side='left')
+        ttk.Label(size_row, text=' пикселей').pack(side='left')
+        self._make_color_setting(grid, 'Цвет линии', 'grid_color')
+
+    def _show_hotkey_settings(self, content: ttk.Frame) -> None:
+        ttk.Label(content, text='Горячие клавиши', style='Section.TLabel').pack(anchor='w', pady=(0, 8))
+        ttk.Label(content, text='Введите сочетание, например Ctrl+G. Пустое поле отключает команду.',
+                  style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        groups = [
+            ('Система', [('Экспорт PNG', 'export_png')]),
+            ('Вид', [('Переключить шахматный фон', 'toggle_checkerboard'),
+                     ('Вписать в окно', 'fit_image'), ('Разместить по центру', 'center_image'),
+                     ('Увеличить', 'zoom_in'), ('Уменьшить', 'zoom_out')]),
+            ('Редактор', [('Выделение', 'select'), ('Карандаш', 'pencil'), ('Ластик', 'eraser'),
+                          ('Заливка', 'fill'), ('Пипетка', 'eyedropper'), ('Перемещение', 'pan')]),
+        ]
+        for group_name, bindings in groups:
+            group = ttk.LabelFrame(content, text=group_name, padding=10)
+            group.pack(fill='x', pady=(0, 10))
+            for label, action in bindings:
+                row = ttk.Frame(group)
+                row.pack(fill='x', pady=2)
+                ttk.Label(row, text=label).pack(side='left')
+                ttk.Entry(row, width=12, justify='center', textvariable=self._settings_hotkeys[action]).pack(side='right')
+
+    def _close_settings(self) -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.destroy()
+        self.settings_window = None
+        self._settings_category_content = None
+        self._settings_content_canvas = None
 
     def show_editor(self) -> None:
-        self.settings_frame.pack_forget()
-        self.editor_frame.pack(fill="both", expand=True)
+        self.deiconify()
+        self.lift()
 
     def save_settings(self) -> None:
         try:
@@ -269,25 +467,29 @@ class PixelStudioApp(tk.Tk):
                 grid_width=int(self.setting_values["grid_width"].get()),
                 grid_height=int(self.setting_values["grid_height"].get()),
                 grid_color=self.setting_values["grid_color"].get().strip(),
-            checkerboard_background=self.checkerboard_enabled.get(),
+                checkerboard_background=self._settings_checkerboard.get(),
+                recent_files=self.settings.recent_files,
+                hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
             )
         except ValueError:
             messagebox.showerror("Некорректные настройки",
                                  "Укажите цвета в формате #RGB или #RRGGBB и положительные целые размеры сетки.",
-                                 parent=self)
+                                 parent=self.settings_window or self)
             return
         try:
             self.settings_store.save(settings)
         except OSError as exc:
-            messagebox.showerror("Ошибка сохранения настроек", str(exc), parent=self)
+            messagebox.showerror("Ошибка сохранения настроек", str(exc), parent=self.settings_window or self)
             return
         self.settings = settings
+        self.checkerboard_enabled.set(settings.checkerboard_background)
+        self._update_tooltips()
         for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
             viewport.set_background(settings.background_color)
             viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
             viewport.set_checkerboard(settings.checkerboard_background)
         self.tool_panel.attach(self.viewport.canvas)
-        self.show_editor()
+        self._close_settings()
 
     def toggle_checkerboard(self) -> None:
         enabled = self.checkerboard_enabled.get()

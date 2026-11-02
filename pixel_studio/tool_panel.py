@@ -10,7 +10,7 @@ from .theme import PANEL, RAISED, HOVER, ACCENT, BORDER, MUTED
 class ToolIconButton(tk.Canvas):
     """A larger image button whose artwork can be replaced in assets/icons."""
 
-    SIZE = 58
+    SIZE = 46
 
     def __init__(self, master, icon_path: Path, command):
         super().__init__(master, width=self.SIZE, height=self.SIZE, bg=PANEL,
