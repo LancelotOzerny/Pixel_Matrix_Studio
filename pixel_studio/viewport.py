@@ -21,6 +21,7 @@ class PixelViewport(tk.Frame):
         self.color = BLACK
         self.on_change = lambda: None
         self.on_color = lambda color: None
+        self.on_palette_pick = lambda color: False
         self._gesture = None
         self._last_pixel = None
         self._original: Image.Image | None = None
@@ -242,6 +243,9 @@ class PixelViewport(tk.Frame):
         x, y = point
         doc = self.editor.document
         if not (0 <= x < doc.width and 0 <= y < doc.height):
+            return
+        if self.on_palette_pick(doc.palette[doc.pixels[y][x]]):
+            self.refresh()
             return
         if self.tool == "select":
             selection = self.editor.selection

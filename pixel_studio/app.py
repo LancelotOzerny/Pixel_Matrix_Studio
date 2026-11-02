@@ -1,7 +1,8 @@
 import tkinter as tk
+import random
 from dataclasses import replace
 from .editor import Editor, BLACK
-from .palette import PalettePanel, Tooltip
+from .palette import PalettePanel, Tooltip, color_hex
 from .tool_panel import FloatingToolPanel, ToolIconButton
 from pathlib import Path
 import sys
@@ -14,7 +15,7 @@ from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .viewport import PixelViewport
-from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER
+from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 
 
 class PixelStudioApp(tk.Tk):
@@ -27,6 +28,7 @@ class PixelStudioApp(tk.Tk):
         self.minsize(650, 400)
         self.active_tool = "pencil"
         self.current_color = BLACK
+        self._palette_color_target = None
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
@@ -230,10 +232,15 @@ class PixelStudioApp(tk.Tk):
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        self.palette_panel = PalettePanel(body, self.select_color)
-        self.palette_panel.pack(side='right', fill='y', padx=(0, 10), pady=7)
-        self.workspace = ttk.Frame(body)
-        self.workspace.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        panes = tk.PanedWindow(body, orient='horizontal', bg=BORDER, bd=0, sashwidth=5,
+                               sashrelief='flat', showhandle=False, opaqueresize=True)
+        panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.workspace = ttk.Frame(panes)
+        self.palette_panel = PalettePanel(panes, self.select_color, self.add_palette_color,
+                                          self.delete_palette_color, self.edit_palette_color,
+                                          self.activate_eyedropper, self.choose_palette_color)
+        panes.add(self.workspace, minsize=300)
+        panes.add(self.palette_panel, minsize=200, width=200)
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
         self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
@@ -636,6 +643,7 @@ class PixelStudioApp(tk.Tk):
         viewport.color = self.current_color
         viewport.on_change = lambda: self._editor_changed(viewport)
         viewport.on_color = self.select_color
+        viewport.on_palette_pick = self.pick_palette_color
         viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
         self.tabs[str(viewport)] = (document, viewport)
         self.notebook.add(viewport, text=document.source.name if document.source else document.name)
@@ -683,6 +691,72 @@ class PixelStudioApp(tk.Tk):
         for _, viewport in self.tabs.values():
             viewport.color = color
         self.palette_panel.update_colors(self.document, color)
+
+    def activate_eyedropper(self):
+        """Arm the palette-only eyedropper without changing the editor tool."""
+        if self.current_color == (0, 0, 0, 0) or self.viewport.editor is None:
+            return
+        self._palette_color_target = self.current_color
+        self.status.set('Выберите цвет на изображении для выбранной ячейки палитры')
+
+    def pick_palette_color(self, color):
+        target = self._palette_color_target
+        if target is None:
+            return False
+        self._palette_color_target = None
+        self.edit_palette_color(target, color)
+        return True
+
+    def choose_palette_color(self):
+        if self.current_color == (0, 0, 0, 0):
+            return
+        _, value = colorchooser.askcolor(color=color_hex(self.current_color)[:7], parent=self,
+                                         title='Выбрать цвет')
+        if value:
+            red, green, blue = (int(value[index:index + 2], 16) for index in (1, 3, 5))
+            self.edit_palette_color(self.current_color, (red, green, blue, 255))
+
+    def _commit_palette_change(self, change):
+        viewport = self.viewport
+        if viewport.editor is None:
+            return False
+        viewport.editor.begin()
+        change(viewport.editor)
+        viewport.editor.commit()
+        if viewport.editor.document != self.document:
+            viewport.refresh()
+            return True
+        return False
+
+    def add_palette_color(self):
+        viewport = self.viewport
+        if viewport.editor is None:
+            return
+        existing = set(viewport.editor.document.palette.values())
+        color = tuple(random.randrange(256) for _ in range(3)) + (255,)
+        while color in existing:
+            color = tuple(random.randrange(256) for _ in range(3)) + (255,)
+        self._commit_palette_change(lambda editor: editor.ensure_color(color))
+        self.select_color(color)
+
+    def edit_palette_color(self, source, target):
+        if source == (0, 0, 0, 0):
+            self.select_color(source)
+            return
+        viewport = self.viewport
+        if viewport.editor is None:
+            self.select_color(target)
+            return
+        if source in viewport.editor.document.palette.values():
+            self._commit_palette_change(lambda editor: editor.replace_color(source, target))
+        self.select_color(target)
+
+    def delete_palette_color(self, color):
+        if color == (0, 0, 0, 0):
+            return
+        self._commit_palette_change(lambda editor: editor.remove_color(color))
+        if self.current_color == color:
+            self.select_color((0, 0, 0, 0))
 
     def _editor_changed(self, viewport):
         key = str(viewport)

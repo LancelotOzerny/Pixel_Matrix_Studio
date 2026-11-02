@@ -1,74 +1,262 @@
-﻿"""Compact palette and tooltips using only Tk widgets."""
+"""Palette controls and tooltips for the editor."""
+import re
+import sys
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk
-from .theme import PANEL, TEXT, ACCENT_HOVER
+
+from PIL import Image, ImageTk
+
 from .editor import TRANSPARENT
+from .theme import ACCENT_HOVER, BORDER, PANEL, TEXT
 
 
 def color_hex(color):
-    return '#' + ''.join(f'{v:02X}' for v in color[:3 if color[3] == 255 else 4])
+    return '#' + ''.join(f'{value:02X}' for value in color[:3 if color[3] == 255 else 4])
+
+
+def parse_hex_color(value):
+    value = value.strip()
+    if not re.fullmatch(r'#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?', value):
+        return None
+    digits = value[1:]
+    if len(digits) == 3:
+        digits = ''.join(component * 2 for component in digits)
+    digits += 'FF' if len(digits) == 6 else ''
+    return tuple(int(digits[index:index + 2], 16) for index in (0, 2, 4, 6))
 
 
 def swatch(canvas, x, y, color, size=26):
-    r, g, b, alpha = color
-    for yy in range(0, size, 5):
-        for xx in range(0, size, 5):
-            base = 95 if (xx // 5 + yy // 5) % 2 else 155
-            rgb = tuple(round(c * alpha / 255 + base * (255 - alpha) / 255) for c in (r, g, b))
-            canvas.create_rectangle(x + xx, y + yy, x + min(xx + 5, size), y + min(yy + 5, size),
+    red, green, blue, alpha = color
+    cell = min(8, max(4, size // 16))
+    for yy in range(0, size, cell):
+        for xx in range(0, size, cell):
+            base = 95 if (xx // cell + yy // cell) % 2 else 155
+            rgb = tuple(round(component * alpha / 255 + base * (255 - alpha) / 255)
+                        for component in (red, green, blue))
+            canvas.create_rectangle(x + xx, y + yy, x + min(xx + cell, size), y + min(yy + cell, size),
                                     fill=color_hex((*rgb, 255)), outline='')
 
 
 class PalettePanel(ttk.Frame):
-    def __init__(self, master, on_select):
-        super().__init__(master, width=160, style='Panel.TFrame')
-        self.on_select = on_select
-        self._state = None
-        ttk.Label(self, text='Палитра', background=PANEL).pack(pady=10)
-        self.current = tk.Canvas(self, width=140, height=62, bg=PANEL, highlightthickness=0)
-        self.current.pack()
-        body = ttk.Frame(self)
-        body.pack(fill='both', expand=True)
-        self.grid_canvas = tk.Canvas(body, width=140, bg=PANEL, highlightthickness=0)
-        scroll = ttk.Scrollbar(body, orient='vertical', command=self.grid_canvas.yview)
+    """UI only: image data changes are delegated to application callbacks."""
+
+    WIDTH = 200
+    COLOR_SIZE = 34
+    SWATCH_PADDING = 2
+    MIN_GAP = 2
+    ADD_COLOR = object()
+
+    def __init__(self, master, on_select, on_add, on_delete, on_edit, on_eyedropper, on_color_dialog):
+        super().__init__(master, width=self.WIDTH, style='Panel.TFrame')
+        self.on_select, self.on_add, self.on_delete = on_select, on_add, on_delete
+        self.on_edit, self.on_eyedropper, self.on_color_dialog = on_edit, on_eyedropper, on_color_dialog
+        self.colors, self.selected, self._state, self._updating_hex = [], TRANSPARENT, None, False
+        self._cells, self._columns, self._icons = [], 1, []
+        self._add_hovered = self._add_pressed = False
+        self._add_release_job = None
+
+        ttk.Label(self, text='Палитра', background=PANEL).pack(pady=(10, 0))
+        self._separator().pack(fill='x', padx=10, pady=(5, 10))
+        self.current = tk.Canvas(self, height=self.WIDTH - 20, bg=PANEL, highlightthickness=0)
+        self.current.pack(fill='x', padx=10)
+        self.current.bind('<Configure>', self._resize_current)
+        controls = ttk.Frame(self, style='Panel.TFrame')
+        controls.pack(fill='x', padx=10, pady=(8, 0))
+        self.hex_value = tk.StringVar()
+        self.hex_entry = ttk.Entry(controls, textvariable=self.hex_value, width=12, justify='center')
+        self.hex_entry.pack(side='left', fill='x', expand=True)
+        self.hex_entry.bind('<Return>', self._commit_hex)
+        self.hex_entry.bind('<FocusOut>', self._commit_hex)
+        ttk.Button(controls, text='⌖', width=2, cursor='hand2', command=self.on_eyedropper).pack(side='left', padx=(6, 0))
+        self.color_button = ttk.Button(controls, text='◉', width=2, cursor='hand2', command=self.on_color_dialog)
+        self.color_button.pack(side='left', padx=(4, 0))
+        eyedropper_icon = self._load_icon('eyedropper.png')
+        picker_icon = self._load_icon('color-picker.png')
+        self._icons.extend((eyedropper_icon, picker_icon))
+        controls.winfo_children()[-2].configure(image=eyedropper_icon, text='')
+        self.color_button.configure(image=picker_icon, text='')
+        self._separator().pack(fill='x', padx=10, pady=(5, 10))
+
+        colors_body = ttk.Frame(self, style='Panel.TFrame')
+        colors_body.pack(fill='both', expand=True, padx=10)
+        self.grid_canvas = tk.Canvas(colors_body, bg=PANEL, highlightthickness=0)
+        scroll = ttk.Scrollbar(colors_body, orient='vertical', command=self.grid_canvas.yview)
+        self.scrollbar = scroll
         self.grid_canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
         self.grid_canvas.pack(side='left', fill='both', expand=True)
         self.grid_canvas.bind('<Button-1>', self._choose)
-        self.colors = []
+        self.grid_canvas.bind('<Button-3>', self._context_menu)
+        self.grid_canvas.bind('<Motion>', self._palette_motion)
+        self.grid_canvas.bind('<Leave>', self._palette_leave)
+        self.grid_canvas.bind('<Configure>', self._resize_grid)
+        for widget in (self.grid_canvas, self.scrollbar):
+            widget.bind('<MouseWheel>', self._scroll_colors)
+            widget.bind('<Button-4>', self._scroll_colors)
+            widget.bind('<Button-5>', self._scroll_colors)
+        self._separator().pack(fill='x', padx=10, pady=(5, 10))
+        footer = ttk.Frame(self, style='Panel.TFrame')
+        footer.pack(fill='x', padx=10, pady=(0, 10))
+        ttk.Button(footer, text='Добавить', cursor='hand2', command=self.on_add).pack(side='right')
+
+        footer.destroy()
+
+    @staticmethod
+    def _load_icon(filename):
+        root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+        icon = Image.open(root / 'assets' / 'icons' / filename).convert('RGBA')
+        return ImageTk.PhotoImage(icon.resize((18, 18), Image.Resampling.LANCZOS))
+
+    def destroy(self):
+        if self._add_release_job is not None:
+            self.after_cancel(self._add_release_job)
+            self._add_release_job = None
+        super().destroy()
+
+    def _separator(self):
+        return tk.Frame(self, background=BORDER, height=1)
 
     def update_colors(self, document, selected):
-        colors = list(dict.fromkeys([TRANSPARENT] + ([document.palette[s] for row in document.pixels for s in row] if document else [])))
-        state = (tuple(colors), selected)
-        if state == self._state:
-            return
-        self._state = state
-        self.colors = colors
+        self.colors = list(dict.fromkeys([TRANSPARENT] + (list(document.palette.values()) if document else [])))
+        self.selected = selected
+        state = (tuple(self.colors), selected)
+        if state != self._state:
+            self._state = state
+            self._draw_current()
+            self._draw_colors()
+        self._set_hex(selected)
+
+    def _resize_current(self, event):
+        if self.current.winfo_height() != event.width:
+            self.current.configure(height=event.width)
+        self._draw_current()
+
+    def _resize_grid(self, event):
+        self._draw_colors()
+
+    def _draw_current(self):
         self.current.delete('all')
-        swatch(self.current, 56, 0, selected)
-        self.current.create_text(70, 46, text=color_hex(selected), fill=TEXT)
+        size = min(self.current.winfo_width(), self.current.winfo_height())
+        if size <= 2:
+            return
+        swatch(self.current, 1, 1, self.selected, size - 2)
+        self.current.create_rectangle(1, 1, size - 2, size - 2, outline=ACCENT_HOVER, width=2)
+
+    def _draw_colors(self):
         canvas = self.grid_canvas
         canvas.delete('all')
-        for index, color in enumerate(colors):
-            x, y = 6 + (index % 4) * 33, 6 + (index // 4) * 33
-            swatch(canvas, x, y, color)
-            if color == selected:
-                canvas.create_rectangle(x - 2, y - 2, x + 28, y + 28, outline=ACCENT_HOVER, width=2)
-        canvas.configure(scrollregion=(0, 0, 140, ((len(colors) + 3) // 4) * 33 + 12))
+        width = max(1, canvas.winfo_width())
+        cell_size = self.COLOR_SIZE + self.SWATCH_PADDING * 2
+        self._columns = max(1, (width + self.MIN_GAP) // (cell_size + self.MIN_GAP))
+        gap = max(self.MIN_GAP, (width - self._columns * cell_size) / (self._columns + 1))
+        self._cells = []
+        for index, color in enumerate([*self.colors, self.ADD_COLOR]):
+            column, row = index % self._columns, index // self._columns
+            x = round(gap + column * (cell_size + gap)) + self.SWATCH_PADDING
+            y = row * (cell_size + self.MIN_GAP) + self.SWATCH_PADDING
+            self._cells.append((x, y, color))
+            if color is self.ADD_COLOR:
+                canvas.create_rectangle(x, y, x + self.COLOR_SIZE, y + self.COLOR_SIZE,
+                                        fill=ACCENT_HOVER if self._add_pressed else PANEL,
+                                        outline=ACCENT_HOVER if self._add_hovered else BORDER, width=1)
+                canvas.create_text(x + self.COLOR_SIZE / 2, y + self.COLOR_SIZE / 2,
+                                   text='+', fill='#ffffff' if self._add_pressed else
+                                   ACCENT_HOVER if self._add_hovered else TEXT,
+                                   font=('Segoe UI', 16, 'bold'))
+                continue
+            swatch(canvas, x, y, color, self.COLOR_SIZE)
+            if color == self.selected:
+                canvas.create_rectangle(x - 2, y - 2, x + self.COLOR_SIZE + 2, y + self.COLOR_SIZE + 2,
+                                        outline=ACCENT_HOVER, width=2)
+        rows = max(1, (len(self.colors) + self._columns) // self._columns)
+        canvas.configure(scrollregion=(0, 0, width, rows * (cell_size + self.MIN_GAP)))
+
+    def _scroll_colors(self, event):
+        if getattr(event, 'delta', 0):
+            direction = -1 if event.delta > 0 else 1
+        else:
+            direction = -1 if event.num == 4 else 1
+        self.grid_canvas.yview_scroll(direction * 3, 'units')
+        if self.grid_canvas.yview()[0] <= 0:
+            self.grid_canvas.yview_moveto(0)
+        return 'break'
+
+    def _set_hex(self, color):
+        self._updating_hex = True
+        self.hex_value.set(color_hex(color))
+        disabled = color == TRANSPARENT
+        self.hex_entry.state(['disabled'] if disabled else ['!disabled'])
+        self.color_button.state(['disabled'] if disabled else ['!disabled'])
+        self._updating_hex = False
+
+    def _commit_hex(self, event=None):
+        if self._updating_hex or self.selected == TRANSPARENT:
+            return
+        color = parse_hex_color(self.hex_value.get())
+        if color is None:
+            self._set_hex(self.selected)
+            return
+        self.on_edit(self.selected, color)
+
+    def _color_at(self, event):
+        x, y = event.x, self.grid_canvas.canvasy(event.y)
+        for cell_x, cell_y, color in self._cells:
+            if cell_x <= x < cell_x + self.COLOR_SIZE and cell_y <= y < cell_y + self.COLOR_SIZE:
+                return color
+        return None
+
+    def _palette_motion(self, event):
+        is_add = self._color_at(event) is self.ADD_COLOR
+        self.grid_canvas.configure(cursor='hand2' if is_add else '')
+        if is_add != self._add_hovered:
+            self._add_hovered = is_add
+            self._draw_colors()
+
+    def _palette_leave(self, event=None):
+        self.grid_canvas.configure(cursor='')
+        if self._add_hovered:
+            self._add_hovered = False
+            self._draw_colors()
+
+    def _release_add(self):
+        self._add_release_job = None
+        self._add_pressed = False
+        if self.winfo_exists():
+            self._draw_colors()
 
     def _choose(self, event):
-        x, y = event.x - 6, self.grid_canvas.canvasy(event.y) - 6
-        if x < 0 or y < 0 or x % 33 > 26 or y % 33 > 26:
+        color = self._color_at(event)
+        if color is self.ADD_COLOR:
+            self._add_pressed = True
+            self._draw_colors()
+            self.on_add()
+            if self._add_release_job is not None:
+                self.after_cancel(self._add_release_job)
+            self._add_release_job = self.after(100, self._release_add)
+        elif color is not None:
+            self.on_select(color)
+
+    def _context_menu(self, event):
+        color = self._color_at(event)
+        if color is None or color is self.ADD_COLOR:
             return
-        index = int(y // 33) * 4 + int(x // 33)
-        if x // 33 < 4 and index < len(self.colors):
-            self.on_select(self.colors[index])
+        menu = tk.Menu(self, tearoff=False, bg=PANEL, fg=TEXT, activebackground=ACCENT_HOVER,
+                       activeforeground='#ffffff', bd=1, relief='flat')
+        menu.add_command(label='Удалить', state='disabled' if color == TRANSPARENT else 'normal',
+                         command=lambda: self.on_delete(color))
+        menu.add_command(label='Скопировать HEX', command=lambda: self._copy_hex(color))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _copy_hex(self, color):
+        root = self.winfo_toplevel()
+        root.clipboard_clear()
+        root.clipboard_append(color_hex(color))
 
 
 class Tooltip:
     def __init__(self, widget, text):
-        self.widget, self.text = widget, text
-        self.window = None
+        self.widget, self.text, self.window = widget, text, None
         widget.bind('<Enter>', self.show)
         widget.bind('<Leave>', self.hide)
         widget.bind('<ButtonPress>', self.hide, add='+')

@@ -88,6 +88,24 @@ class EditorUITests(unittest.TestCase):
         self.drag((1, 1), (1, 1))
         self.assertEqual(self.app.document.to_image().getpixel((1, 1)), (255, 0, 0, 255))
 
+    def test_palette_keeps_unused_colors_and_edits_them(self):
+        red = (255, 0, 0, 255)
+        self.app.add_palette_color()
+        added = self.app.current_color
+        self.assertIn(added, self.app.document.palette.values())
+        self.assertIn(added, self.app.palette_panel.colors)
+        self.app.edit_palette_color(added, (0, 0, 255, 255))
+        self.assertIn((0, 0, 255, 255), self.app.document.palette.values())
+        self.app.select_tool('eraser')
+        self.drag((0, 0), (3, 2))
+        self.assertIn(red, self.app.document.palette.values())
+        self.assertIn(red, self.app.palette_panel.colors)
+        self.app.delete_palette_color(red)
+        self.assertNotIn(red, self.app.document.palette.values())
+        self.assertNotIn(red, self.app.palette_panel.colors)
+        self.app.select_color(TRANSPARENT)
+        self.assertTrue(self.app.palette_panel.hex_entry.instate(['disabled']))
+
     def test_stroke_defers_intermediate_redraws_and_flushes_on_release(self):
         self.view._press(self.event(0, 0))
         for x in range(1, 4):
@@ -311,9 +329,11 @@ class EditorUITests(unittest.TestCase):
         self.assertFalse(self.view.editor.dirty)
 
     def test_palette_click_and_middle_pan_during_stroke(self):
-        self.app.palette_panel._choose(SimpleNamespace(x=44, y=12))
+        red_x, red_y, _ = self.app.palette_panel._cells[1]
+        self.app.palette_panel._choose(SimpleNamespace(x=red_x + 2, y=red_y + 2))
         self.assertEqual(self.app.current_color, (255, 0, 0, 255))
-        self.app.palette_panel._choose(SimpleNamespace(x=12, y=12))
+        transparent_x, transparent_y, _ = self.app.palette_panel._cells[0]
+        self.app.palette_panel._choose(SimpleNamespace(x=transparent_x + 2, y=transparent_y + 2))
         self.assertEqual(self.app.current_color, TRANSPARENT)
         self.app.select_color(BLACK)
         self.view._press(self.event(0, 0))
@@ -324,6 +344,24 @@ class EditorUITests(unittest.TestCase):
         self.view._release(self.event(3, 2))
         self.assertEqual(self.app.document, before)
         self.assertEqual(len(self.view.editor.undo_stack), 1)
+
+    def test_palette_add_tile_adds_and_selects_a_color(self):
+        colors_before = len(self.app.palette_panel.colors)
+        add_x, add_y, add_tile = self.app.palette_panel._cells[-1]
+        self.assertIs(add_tile, self.app.palette_panel.ADD_COLOR)
+        self.app.palette_panel._choose(SimpleNamespace(x=add_x + 2, y=add_y + 2))
+        self.assertEqual(len(self.app.palette_panel.colors), colors_before + 1)
+        self.assertIn(self.app.current_color, self.app.palette_panel.colors)
+
+    def test_palette_eyedropper_edits_selected_color_without_switching_tool(self):
+        self.app.select_tool('pencil')
+        self.drag((0, 0), (0, 0))
+        self.app.select_color((255, 0, 0, 255))
+        self.app.activate_eyedropper()
+        self.assertEqual(self.app.active_tool, 'pencil')
+        self.view._press(self.event(0, 0))
+        self.assertEqual(self.app.current_color, BLACK)
+        self.assertNotIn((255, 0, 0, 255), self.app.document.palette.values())
 
 
 if __name__ == '__main__':

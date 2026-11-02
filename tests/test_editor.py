@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from pixel_studio.editor import Editor, BLACK, TRANSPARENT, line_points
 from pixel_studio.model import PixelDocument
+from pixel_studio.palette import parse_hex_color
 from pixel_studio.parser import load_document, save_document, document_data
 from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from pixel_studio.exporter import save_png
@@ -22,6 +23,12 @@ def document(rows=('rrrr', 'rrrr', 'rrrr')):
 
 
 class EditorTests(unittest.TestCase):
+    def test_hex_palette_input_supports_short_standard_and_alpha(self):
+        self.assertEqual(parse_hex_color('#f0A'), (255, 0, 170, 255))
+        self.assertEqual(parse_hex_color('#123456'), (18, 52, 86, 255))
+        self.assertEqual(parse_hex_color('#12345678'), (18, 52, 86, 120))
+        self.assertIsNone(parse_hex_color('#12'))
+
     def test_checkerboard_setting_defaults_and_round_trips(self):
         self.assertTrue(EditorSettings().checkerboard_background)
         with TemporaryDirectory() as directory:
@@ -42,6 +49,25 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(settings.hotkeys['eraser'], 'Q')
         self.assertEqual(settings.hotkeys['pencil'], DEFAULT_HOTKEYS['pencil'])
         self.assertNotIn('unknown', settings.hotkeys)
+
+    def test_palette_colors_can_be_added_changed_and_removed(self):
+        editor = Editor(document(('rr',)))
+        editor.begin()
+        editor.ensure_color(BLACK)
+        editor.commit()
+        self.assertIn(BLACK, editor.document.palette.values())
+        self.assertEqual(list(editor.document.to_image().getdata()), [RED, RED])
+        editor.begin()
+        editor.replace_color(BLACK, BLUE)
+        editor.commit()
+        self.assertIn(BLUE, editor.document.palette.values())
+        self.assertNotIn(BLACK, editor.document.palette.values())
+        editor.begin()
+        editor.remove_color(RED)
+        editor.commit()
+        self.assertEqual(set(editor.document.to_image().getdata()), {TRANSPARENT})
+        self.assertNotIn(RED, editor.document.palette.values())
+        self.assertIn(BLUE, editor.document.palette.values())
 
     def test_continuous_stroke_is_one_undo_step(self):
         editor = Editor(document())

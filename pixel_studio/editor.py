@@ -83,6 +83,36 @@ class Editor:
     def stroke(self, start, end, color):
         self._apply(line_points(start, end), color)
 
+    def ensure_color(self, color):
+        palette = dict(self.document.palette)
+        self._symbol(palette, color)
+        if palette != self.document.palette:
+            self.document = replace(self.document, palette=palette)
+
+    def replace_color(self, source, target):
+        if source == TRANSPARENT or source == target:
+            return
+        palette = {symbol: target if color == source else color
+                   for symbol, color in self.document.palette.items()}
+        if palette != self.document.palette:
+            self.document = replace(self.document, palette=palette)
+
+    def remove_color(self, color):
+        if color == TRANSPARENT:
+            return
+        document = self.document
+        removed = {symbol for symbol, value in document.palette.items() if value == color}
+        if not removed:
+            return
+        palette = dict(document.palette)
+        transparent_symbol = self._symbol(palette, TRANSPARENT)
+        for symbol in removed:
+            if symbol != transparent_symbol:
+                del palette[symbol]
+        pixels = tuple(''.join(transparent_symbol if symbol in removed else symbol for symbol in row)
+                       for row in document.pixels)
+        self.document = replace(document, palette=palette, pixels=pixels)
+
     def fill(self, x, y, color):
         doc = self.document
         if not (0 <= x < doc.width and 0 <= y < doc.height):
