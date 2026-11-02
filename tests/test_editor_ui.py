@@ -88,6 +88,15 @@ class EditorUITests(unittest.TestCase):
         self.drag((1, 1), (1, 1))
         self.assertEqual(self.app.document.to_image().getpixel((1, 1)), (255, 0, 0, 255))
 
+    def test_stroke_defers_intermediate_redraws_and_flushes_on_release(self):
+        self.view._press(self.event(0, 0))
+        for x in range(1, 4):
+            self.view._motion(self.event(x, 0))
+        self.assertIsNotNone(self.view._refresh_id)
+        self.view._release(self.event(3, 0))
+        self.assertIsNone(self.view._refresh_id)
+        self.assertEqual([self.app.document.to_image().getpixel((x, 0)) for x in range(4)], [BLACK] * 4)
+
     def test_selection_keys_and_single_history_action(self):
         self.app.select_tool('select')
         self.drag((0, 0), (1, 1))
@@ -130,6 +139,26 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.document.to_image().getpixel((2, 1)), BLACK)
         self.assertEqual(self.app.document.to_image().getpixel((1, 1)), (255, 0, 0, 255))
         self.assertFalse(self.errors)
+
+    def test_checkerboard_toggle_is_visual_and_persisted(self):
+        self.assertTrue(self.app.checkerboard_enabled.get())
+        self.assertFalse(self.view.canvas.find_withtag('checker'))
+        self.app.select_tool('eraser')
+        self.drag((0, 0), (0, 0))
+        self.assertTrue(self.view.canvas.find_withtag('checker'))
+        pixels_before = self.app.document.pixels
+        palette_before = self.app.document.palette
+        self.app.checkerboard_enabled.set(False)
+        self.app.toggle_checkerboard()
+        self.app.update()
+        self.assertFalse(self.view.canvas.find_withtag('checker'))
+        self.assertEqual(self.app.document.pixels, pixels_before)
+        self.assertEqual(self.app.document.palette, palette_before)
+        self.assertFalse(self.app.settings_store.load().checkerboard_background)
+        self.app.checkerboard_enabled.set(True)
+        self.app.toggle_checkerboard()
+        self.app.update()
+        self.assertTrue(self.view.canvas.find_withtag('checker'))
 
     def test_save_shortcuts_save_as_undo_and_export(self):
         self.drag((0, 0), (0, 0))

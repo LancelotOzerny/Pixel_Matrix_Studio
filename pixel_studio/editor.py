@@ -67,19 +67,18 @@ class Editor:
 
     def _apply(self, points, color):
         doc = self.document
+        coordinates = [(x, y) for x, y in points if 0 <= x < doc.width and 0 <= y < doc.height]
+        if not any(doc.palette[doc.pixels[y][x]] != color for x, y in coordinates):
+            return
         rows = [list(row) for row in doc.pixels]
         palette = dict(doc.palette)
         symbol = None
-        changed = False
-        for x, y in points:
-            if 0 <= x < doc.width and 0 <= y < doc.height:
-                if palette[rows[y][x]] != color:
-                    if symbol is None:
-                        symbol = self._symbol(palette, color)
-                    rows[y][x] = symbol
-                    changed = True
-        if changed:
-            self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
+        for x, y in coordinates:
+            if palette[rows[y][x]] != color:
+                if symbol is None:
+                    symbol = self._symbol(palette, color)
+                rows[y][x] = symbol
+        self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
 
     def stroke(self, start, end, color):
         self._apply(line_points(start, end), color)

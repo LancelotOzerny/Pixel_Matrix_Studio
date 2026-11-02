@@ -9,6 +9,8 @@ from PIL import Image, ImageTk
 class PixelViewport(tk.Frame):
     MIN_ZOOM = 1
     MAX_ZOOM = 48
+    CHECKER_LIGHT = "#464650"
+    CHECKER_DARK = "#34343E"
 
     def __init__(self, master: tk.Misc, background_color: str = "#FFF") -> None:
         super().__init__(master, bg=background_color)
@@ -30,6 +32,9 @@ class PixelViewport(tk.Frame):
         self._grid_width = 32
         self._grid_height = 32
         self._grid_color = "#aaa"
+        self._checkerboard = True
+        self._has_transparency = False
+        self._refresh_id: str | None = None
         self._bind_events()
         self.canvas.create_text(0, 0, text="Файл → Загрузить JSON", fill="#cdd4e2", font=("Arial", 16), tags="placeholder")
         self.canvas.bind("<Configure>", self._on_resize)
@@ -52,6 +57,10 @@ class PixelViewport(tk.Frame):
         self._grid_color = color
         self._draw_grid()
 
+    def set_checkerboard(self, enabled: bool) -> None:
+        self._checkerboard = enabled
+        self._redraw()
+
     def _draw_grid(self) -> None:
         self.canvas.delete("grid")
         if self._original is None or self._image_item is None:
@@ -72,6 +81,7 @@ class PixelViewport(tk.Frame):
 
     def set_image(self, image: Image.Image) -> None:
         self._original = image.convert("RGBA")
+        self._has_transparency = self._original.getchannel("A").getextrema()[0] < 255
         self._zoom = min(self.MAX_ZOOM, max(self.MIN_ZOOM, min(16, 600 // max(image.size))))
         self._needs_center = self.canvas.winfo_width() <= 1 or self.canvas.winfo_height() <= 1
         self._redraw(center=True)
@@ -127,6 +137,7 @@ class PixelViewport(tk.Frame):
         if center or anchor is None:
             anchor = ((self.canvas.winfo_width() - scaled.width) / 2,
                       (self.canvas.winfo_height() - scaled.height) / 2)
+        self._draw_checkerboard(*anchor, w, h)
         self._image_item = self.canvas.create_image(*anchor, image=self._preview, anchor="nw", tags="artwork")
         self._draw_grid()
         self._draw_selection()
@@ -151,10 +162,25 @@ class PixelViewport(tk.Frame):
     def _mouse_wheel(self, event: tk.Event) -> None:
         self._change_zoom(1 if event.delta > 0 else -1, (event.x, event.y))
 
+    def _draw_checkerboard(self, x0: float, y0: float, width: int, height: int) -> None:
+        """Draw only behind transparent pixels; never include it in document data."""
+        if not self._checkerboard or not self._has_transparency or self._zoom < 2:
+            return
+        # Keep each screen tile at least eight pixels wide, avoiding visual noise at low zoom.
+        source_step = max(1, math.ceil(8 / self._zoom))
+        for y in range(0, height, source_step):
+            for x in range(0, width, source_step):
+                color = self.CHECKER_LIGHT if (x // source_step + y // source_step) % 2 else self.CHECKER_DARK
+                self.canvas.create_rectangle(x0 + x * self._zoom, y0 + y * self._zoom,
+                                             x0 + min(x + source_step, width) * self._zoom,
+                                             y0 + min(y + source_step, height) * self._zoom,
+                                             fill=color, outline="", tags=("artwork", "checker"))
+
     def _start_pan(self, event: tk.Event) -> None:
         if self.editor is not None and self._gesture in ("pencil", "eraser"):
             self.editor.commit()
             self._gesture = None
+            self.refresh()
         self._drag_origin = (event.x, event.y)
 
     def _pan(self, event: tk.Event) -> None:
@@ -171,9 +197,24 @@ class PixelViewport(tk.Frame):
         x0, y0 = self.canvas.coords(self._image_item)
         return math.floor((event.x - x0) / self._zoom), math.floor((event.y - y0) / self._zoom)
 
-    def refresh(self):
+    def refresh(self, deferred: bool = False):
+        """Redraw mouse strokes at a stable cadence instead of for every raw event."""
+        if self.editor is None:
+            return
+        if deferred:
+            if self._refresh_id is None:
+                self._refresh_id = self.after(16, self._flush_refresh)
+            return
+        if self._refresh_id is not None:
+            self.after_cancel(self._refresh_id)
+            self._refresh_id = None
+        self._flush_refresh()
+
+    def _flush_refresh(self):
+        self._refresh_id = None
         if self.editor is not None:
             self._original = self.editor.document.to_image()
+            self._has_transparency = self._original.getchannel("A").getextrema()[0] < 255
             self._redraw()
             self.on_change()
 
@@ -243,7 +284,7 @@ class PixelViewport(tk.Frame):
         elif self._gesture == "move":
             self.editor.preview_move(point[0] - self._last_pixel[0] + self._move_start[0],
                                      point[1] - self._last_pixel[1] + self._move_start[1])
-        self.refresh()
+        self.refresh(deferred=True)
 
     def _release(self, event):
         if self._gesture == "pan":
@@ -254,6 +295,7 @@ class PixelViewport(tk.Frame):
             self.refresh()
         elif self._gesture in ("select", "move"):
             self._motion(event)
+            self.refresh()
         self._gesture = None
 
     def finish(self, cancel=False):

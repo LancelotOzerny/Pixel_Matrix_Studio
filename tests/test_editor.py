@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from pixel_studio.editor import Editor, BLACK, TRANSPARENT, line_points
 from pixel_studio.model import PixelDocument
 from pixel_studio.parser import load_document, save_document, document_data
+from pixel_studio.settings import EditorSettings, SettingsStore
 from pixel_studio.exporter import save_png
 
 RED = (255, 0, 0, 255)
@@ -21,6 +22,16 @@ def document(rows=('rrrr', 'rrrr', 'rrrr')):
 
 
 class EditorTests(unittest.TestCase):
+    def test_checkerboard_setting_defaults_and_round_trips(self):
+        self.assertTrue(EditorSettings().checkerboard_background)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            path.write_text('{"background_color": "#FFFFFF"}', encoding='utf-8')
+            store = SettingsStore(path)
+            self.assertTrue(store.load().checkerboard_background)
+            store.save(EditorSettings(checkerboard_background=False))
+            self.assertFalse(store.load().checkerboard_background)
+
     def test_continuous_stroke_is_one_undo_step(self):
         editor = Editor(document())
         before = editor.document

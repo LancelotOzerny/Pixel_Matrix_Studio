@@ -11,6 +11,7 @@ class EditorSettings:
     grid_width: int = 32
     grid_height: int = 32
     grid_color: str = "#aaa"
+    checkerboard_background: bool = True
 
     def __post_init__(self) -> None:
         for color in (self.background_color, self.grid_color):
@@ -19,6 +20,8 @@ class EditorSettings:
         for size in (self.grid_width, self.grid_height):
             if type(size) is not int or size <= 0:
                 raise ValueError("Ширина и высота сетки должны быть положительными целыми числами.")
+        if type(self.checkerboard_background) is not bool:
+            raise ValueError("Параметр шахматного фона должен быть булевым значением.")
 
 
 class SettingsStore:

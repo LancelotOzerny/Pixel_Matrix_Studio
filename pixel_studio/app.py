@@ -30,6 +30,7 @@ class PixelStudioApp(tk.Tk):
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self.checkerboard_enabled = tk.BooleanVar(value=self.settings.checkerboard_background)
         self._make_menu()
         self._make_ui()
         self._make_settings_ui()
@@ -77,7 +78,9 @@ class PixelStudioApp(tk.Tk):
             ('Редактор', [('Отменить     Ctrl+Z', lambda: self.history_action('undo')),
                            ('Повторить     Ctrl+Y', lambda: self.history_action('redo')),
                            ('Настройки', self.show_settings)]),
-            ('Вид', [('Увеличить', lambda: self.viewport.zoom_in()),
+            ('Вид', [('Шахматный фон', self.toggle_checkerboard, 'check'),
+                     (None, None),
+                     ('Увеличить', lambda: self.viewport.zoom_in()),
                      ('Уменьшить', lambda: self.viewport.zoom_out()),
                      ('Вписать в окно', lambda: self._view_action('fit')),
                      ('По центру', lambda: self._view_action('center'))]),
@@ -88,9 +91,12 @@ class PixelStudioApp(tk.Tk):
             menu = tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
                            activeforeground='#ffffff', bd=1, relief='flat',
                            font=('Segoe UI', 10))
-            for label, action in items:
+            for item in items:
+                label, action = item[:2]
                 if label is None:
                     menu.add_separator()
+                elif len(item) == 3 and item[2] == 'check':
+                    menu.add_checkbutton(label=label, variable=self.checkerboard_enabled, command=action)
                 else:
                     menu.add_command(label=label, command=action)
             button.configure(command=lambda b=button, m=menu: m.tk_popup(
@@ -162,6 +168,7 @@ class PixelStudioApp(tk.Tk):
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
         self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
+        self.empty_viewport.set_checkerboard(self.settings.checkerboard_background)
         self.empty_viewport.pack(fill='both', expand=True)
         self.tool_panel = FloatingToolPanel(self.workspace)
         tools = self.tool_panel.content
@@ -248,6 +255,7 @@ class PixelStudioApp(tk.Tk):
                 grid_width=int(self.setting_values["grid_width"].get()),
                 grid_height=int(self.setting_values["grid_height"].get()),
                 grid_color=self.setting_values["grid_color"].get().strip(),
+            checkerboard_background=self.checkerboard_enabled.get(),
             )
         except ValueError:
             messagebox.showerror("Некорректные настройки",
@@ -263,8 +271,20 @@ class PixelStudioApp(tk.Tk):
         for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
             viewport.set_background(settings.background_color)
             viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
+            viewport.set_checkerboard(settings.checkerboard_background)
         self.tool_panel.attach(self.viewport.canvas)
         self.show_editor()
+
+    def toggle_checkerboard(self) -> None:
+        enabled = self.checkerboard_enabled.get()
+        self.settings = replace(self.settings, checkerboard_background=enabled)
+        for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
+            viewport.set_checkerboard(enabled)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            # The visual toggle still works if a local settings file cannot be written.
+            pass
 
     def _tab_changed(self, event: tk.Event | None = None) -> None:
         self.tool_panel.attach(self.viewport.canvas)
@@ -326,6 +346,7 @@ class PixelStudioApp(tk.Tk):
             messagebox.showerror("Ошибка чтения JSON", str(exc), parent=self)
             return
         viewport = PixelViewport(self.notebook, self.settings.background_color)
+        viewport.set_checkerboard(self.settings.checkerboard_background)
         viewport.editor = Editor(document)
         viewport.tool = self.active_tool
         viewport.color = self.current_color
