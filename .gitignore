@@ -1,15 +1,38 @@
-.idea/
+
+# Python
 __pycache__/
-tests/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
 
-[Bb]uild/
-[Dd]ist/
-[Ee]xport/
+# Virtual environments
+.venv/
+venv/
+env/
 
+# IDE
+.idea/
+.vscode/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Generated images
+export/
 *.png
-*.jpeg
 *.jpg
+*.jpeg
 *.gif
+*.webp
 
-*.json
-![Ee]xpamples/*.json
+# Windows shortcuts
+*.lnk
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.log
