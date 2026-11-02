@@ -1,5 +1,6 @@
 import tkinter as tk
 from pathlib import Path
+import sys
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from .exporter import save_png
@@ -9,12 +10,15 @@ from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document
 from .settings import EditorSettings, SettingsStore
 from .viewport import PixelViewport
+from .theme import apply_theme, BG, PANEL, RAISED, BORDER, TEXT, MUTED, ACCENT, ACCENT_HOVER
 
 
 class PixelStudioApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Pixel Matrix Studio")
+        self.title("Pixel Forge")
+        apply_theme(self)
+        self._set_window_icon()
         self.geometry("1050x720")
         self.minsize(650, 400)
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
@@ -35,49 +39,88 @@ class PixelStudioApp(tk.Tk):
         tab = self.tabs.get(self.notebook.select())
         return tab[1] if tab else self.empty_viewport
 
+    def _set_window_icon(self) -> None:
+        # Keep the existing icon.ico in the project root; PyInstaller bundles it.
+        candidates = [Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent)) / 'icon.ico',
+                      Path(__file__).resolve().parent.parent / 'icon.ico']
+        for icon_path in candidates:
+            if icon_path.is_file():
+                try:
+                    self.iconbitmap(default=str(icon_path))
+                    return
+                except tk.TclError:
+                    pass  # .ico is supported on Windows; don't block Linux launches.
+
     def _make_menu(self) -> None:
-        menu = tk.Menu(self)
-        file_menu = tk.Menu(menu, tearoff=False)
-        file_menu.add_command(label="Загрузить JSON…", command=self.load_file, accelerator="Ctrl+O")
-        save_menu = tk.Menu(file_menu, tearoff=False)
-        save_menu.add_command(label="PNG…", command=self.export_png)
-        file_menu.add_cascade(label="Сохранить", menu=save_menu)
-        file_menu.add_command(label="Закрыть вкладку", command=self.close_tab, accelerator="Ctrl+W")
-        file_menu.add_separator()
-        file_menu.add_command(label="Выход", command=self.destroy)
-        menu.add_cascade(label="Файл", menu=file_menu)
-
-        editor_menu = tk.Menu(menu, tearoff=False)
-        editor_menu.add_command(label="Настройки", command=self.show_settings)
-        menu.add_cascade(label="Редактор", menu=editor_menu)
-
-        view_menu = tk.Menu(menu, tearoff=False)
-        view_menu.add_command(label="Увеличить", command=lambda: self.viewport.zoom_in())
-        view_menu.add_command(label="Уменьшить", command=lambda: self.viewport.zoom_out())
-        view_menu.add_command(label="Вписать в окно", command=lambda: self._view_action("fit"))
-        view_menu.add_command(label="По центру", command=lambda: self._view_action("center"))
-        menu.add_cascade(label="Вид", menu=view_menu)
-        self.config(menu=menu)
-        self.bind_all("<Control-o>", lambda event: self.load_file())
-        self.bind_all("<Control-w>", lambda event: self.close_tab())
+        # Styled application menu bar. Native Windows menubars cannot be themed reliably.
+        self.header = ttk.Frame(self, style='Header.TFrame')
+        self.header.pack(side='top', fill='x')
+        brand = ttk.Frame(self.header, style='Header.TFrame')
+        brand.pack(side='left', padx=(16, 22), pady=9)
+        ttk.Label(brand, text='◆', foreground=ACCENT_HOVER,
+                  background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
+        ttk.Label(brand, text='Pixel Forge', style='Title.TLabel').pack(side='left')
+        groups = [
+            ('Файл', [('Открыть JSON…     Ctrl+O', self.load_file),
+                      ('Сохранить PNG…', self.export_png),
+                      ('Закрыть вкладку     Ctrl+W', self.close_tab),
+                      (None, None), ('Выход', self.destroy)]),
+            ('Редактор', [('Настройки', self.show_settings)]),
+            ('Вид', [('Увеличить', lambda: self.viewport.zoom_in()),
+                     ('Уменьшить', lambda: self.viewport.zoom_out()),
+                     ('Вписать в окно', lambda: self._view_action('fit')),
+                     ('По центру', lambda: self._view_action('center'))]),
+        ]
+        for title, items in groups:
+            button = ttk.Button(self.header, text=title + '  ▾', style='Toolbar.TButton')
+            button.pack(side='left', padx=2, pady=9)
+            menu = tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
+                           activeforeground='#ffffff', bd=1, relief='flat',
+                           font=('Segoe UI', 10))
+            for label, action in items:
+                if label is None:
+                    menu.add_separator()
+                else:
+                    menu.add_command(label=label, command=action)
+            button.configure(command=lambda b=button, m=menu: m.tk_popup(
+                b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+        self.bind_all('<Control-o>', lambda event: self.load_file())
+        self.bind_all('<Control-w>', lambda event: self.close_tab())
 
     def _make_ui(self) -> None:
-        container = ttk.Frame(self, padding=10)
+        container = ttk.Frame(self)
         self.editor_frame = container
-        container.pack(fill="both", expand=True)
-        self.workspace = ttk.Frame(container)
-        self.workspace.pack(fill="both", expand=True)
-        self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
-        self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
-        self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
-        self.empty_viewport.pack(fill="both", expand=True)
+        container.pack(fill='both', expand=True)
 
-        self.status = tk.StringVar(value="Откройте JSON через меню «Файл» · Колёсико — масштаб · Перетаскивание — перемещение")
-        ttk.Label(container, textvariable=self.status, foreground="#555555").pack(fill="x", pady=(7, 0))
+        toolbar = ttk.Frame(container, style='Header.TFrame')
+        toolbar.pack(fill='x', pady=(1, 0))
+        ttk.Button(toolbar, text='＋  Открыть JSON', style='Accent.TButton',
+                   command=self.load_file).pack(side='left', padx=(12, 5), pady=9)
+        ttk.Button(toolbar, text='↓  Экспорт PNG', style='Toolbar.TButton',
+                   command=self.export_png).pack(side='left', padx=5)
+        ttk.Label(toolbar, text='│', background=PANEL, foreground=BORDER).pack(side='left', padx=9)
+        for label, action in [('−', lambda: self.viewport.zoom_out()),
+                              ('＋', lambda: self.viewport.zoom_in()),
+                              ('Вписать', lambda: self._view_action('fit')),
+                              ('Центр', lambda: self._view_action('center'))]:
+            ttk.Button(toolbar, text=label, style='Toolbar.TButton',
+                       command=action).pack(side='left', padx=2)
+        ttk.Button(toolbar, text='⚙  Настройки', style='Toolbar.TButton',
+                   command=self.show_settings).pack(side='right', padx=12)
+
+        self.workspace = ttk.Frame(container)
+        self.workspace.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
+        self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
+        self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
+        self.empty_viewport.pack(fill='both', expand=True)
+
+        self.status = tk.StringVar(value='Откройте JSON  •  Колёсико — масштаб  •  Перетаскивание — перемещение')
+        ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
 
     def _make_settings_ui(self) -> None:
-        self.settings_frame = ttk.Frame(self, padding=20)
-        ttk.Label(self.settings_frame, text="Настройки", font=("Arial", 16, "bold")).pack(anchor="w", pady=(0, 16))
+        self.settings_frame = ttk.Frame(self, padding=24)
+        ttk.Label(self.settings_frame, text="Настройки", style="Section.TLabel").pack(anchor="w", pady=(0, 16))
         customization = ttk.LabelFrame(self.settings_frame, text="Кастомизация", padding=12)
         customization.pack(fill="x")
         self.setting_values = {

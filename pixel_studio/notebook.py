@@ -1,6 +1,7 @@
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
+from .theme import RAISED, HOVER, ACCENT, BORDER, MUTED, TEXT
 
 
 class ClosableNotebook(ttk.Notebook):
@@ -9,7 +10,7 @@ class ClosableNotebook(ttk.Notebook):
         self._pressed_tab: str | None = None
         self._close_images = []
         style = ttk.Style(master)
-        for color in ("#555555", "#ffffff"):
+        for color in (MUTED, "#ffffff"):
             image = tk.PhotoImage(master=master, width=16, height=12)
             for offset in range(8):
                 image.put(color, (6 + offset, 2 + offset))
@@ -28,11 +29,11 @@ class ClosableNotebook(ttk.Notebook):
                 ]}),
             ]}),
         ])
-        style.configure("Studio.TNotebook.Tab", padding=(5, 3), background="#e6e6e6",
-                        foreground="#333333")
+        style.configure("Studio.TNotebook.Tab", padding=(15, 8), background=RAISED,
+                        foreground=MUTED, bordercolor=BORDER)
         style.map("Studio.TNotebook.Tab",
-                  background=[("selected", "#2563eb"), ("active", "#dbeafe")],
-                  foreground=[("selected", "#ffffff")])
+                  background=[("selected", ACCENT), ("active", HOVER)],
+                  foreground=[("selected", "#ffffff"), ("active", TEXT)])
         super().__init__(master, style="Studio.TNotebook")
         self.bind("<ButtonPress-1>", self._press_close)
         self.bind("<ButtonRelease-1>", self._release_close)
