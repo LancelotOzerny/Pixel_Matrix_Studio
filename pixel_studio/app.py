@@ -15,6 +15,8 @@ from .model import PixelDocument
 from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
+from .settings_form import SettingsFormRenderer
+from .settings_schema import SETTINGS_SCHEMA, FieldType, all_fields
 from .viewport import PixelViewport
 from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 
@@ -310,8 +312,8 @@ class PixelStudioApp(tk.Tk):
 
     def _make_settings_ui(self) -> None:
         self.settings_window: tk.Toplevel | None = None
-        self.setting_values: dict[str, tk.StringVar] = {}
-        self._settings_checkerboard: tk.BooleanVar | None = None
+        self.setting_values: dict[str, tk.Variable] = {}
+        self._settings_form_renderer: SettingsFormRenderer | None = None
         self._settings_category_content: ttk.Frame | None = None
         self._settings_content_canvas: tk.Canvas | None = None
         self._settings_category_buttons: dict[str, ttk.Button] = {}
@@ -322,12 +324,27 @@ class PixelStudioApp(tk.Tk):
             hotkey = self.settings.hotkeys.get(tool, '')
             tooltip.text = f'{self.tool_titles[tool]} ({hotkey})' if hotkey else self.tool_titles[tool]
 
-    def _make_color_setting(self, parent: ttk.Frame, label: str, key: str) -> None:
-        row = ttk.Frame(parent)
-        row.pack(fill="x")
-        ttk.Label(row, text=label).pack(side="left", padx=(0, 12))
-        ttk.Entry(row, textvariable=self.setting_values[key], width=12).pack(side="left")
-        ttk.Button(row, text=tr('settings.choose'), command=lambda: self._choose_color(key)).pack(side="left", padx=8)
+    def _setting_value(self, key: str):
+        if key.startswith('hotkeys.'):
+            return self.settings.hotkeys.get(key.removeprefix('hotkeys.'), '')
+        return getattr(self.settings, key)
+
+    def _create_setting_variables(self, window: tk.Toplevel) -> None:
+        self.setting_values = {}
+        for field in all_fields():
+            for key in field.keys:
+                if key in self.setting_values:
+                    continue
+                value = self._setting_value(key)
+                variable_type = tk.BooleanVar if field.field_type is FieldType.BOOLEAN else tk.StringVar
+                self.setting_values[key] = variable_type(master=window, value=value)
+        self._settings_hotkeys = {
+            action: self.setting_values[f'hotkeys.{action}']
+            for action in DEFAULT_HOTKEYS
+        }
+        # Compatibility alias for callers that need the checkbox variable directly.
+        self._settings_checkerboard = self.setting_values['checkerboard_background']
+        self._settings_form_renderer = SettingsFormRenderer(self.setting_values, self._choose_color)
 
     def _choose_color(self, key: str) -> None:
         current = self.setting_values[key].get().strip()
@@ -357,15 +374,7 @@ class PixelStudioApp(tk.Tk):
         window.update_idletasks()
         self._center_settings_window()
 
-        self.setting_values = {
-            key: tk.StringVar(master=window, value=str(getattr(self.settings, key)))
-            for key in ('background_color', 'grid_width', 'grid_height', 'grid_color')
-        }
-        self._settings_checkerboard = tk.BooleanVar(master=window, value=self.settings.checkerboard_background)
-        self._settings_hotkeys = {
-            action: tk.StringVar(master=window, value=self.settings.hotkeys.get(action, default))
-            for action, default in DEFAULT_HOTKEYS.items()
-        }
+        self._create_setting_variables(window)
 
         main = ttk.Frame(window)
         main.pack(fill='both', expand=True)
@@ -387,14 +396,11 @@ class PixelStudioApp(tk.Tk):
         category_canvas.bind('<MouseWheel>',
                              lambda event: category_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units'))
         self._settings_category_buttons = {}
-        button = ttk.Button(category_list, text=tr('settings.appearance'), style='Toolbar.TButton',
-                            command=lambda: self._show_settings_category('appearance'))
-        button.pack(fill='x', pady=3)
-        self._settings_category_buttons['appearance'] = button
-        hotkeys_button = ttk.Button(category_list, text=tr('settings.hotkeys'), style='Toolbar.TButton',
-                                    command=lambda: self._show_settings_category('hotkeys'))
-        hotkeys_button.pack(fill='x', pady=3)
-        self._settings_category_buttons['hotkeys'] = hotkeys_button
+        for schema_category in SETTINGS_SCHEMA:
+            button = ttk.Button(category_list, text=tr(schema_category.title_key), style='Toolbar.TButton',
+                                command=lambda key=schema_category.key: self._show_settings_category(key))
+            button.pack(fill='x', pady=3)
+            self._settings_category_buttons[schema_category.key] = button
 
         ttk.Separator(main, orient='vertical').pack(side='left', fill='y')
         right = ttk.Frame(main, padding=24)
@@ -442,7 +448,7 @@ class PixelStudioApp(tk.Tk):
         return None
 
     def _show_settings_category(self, category: str) -> None:
-        if self._settings_category_content is None:
+        if self._settings_category_content is None or self._settings_form_renderer is None:
             return
         for child in self._settings_category_content.winfo_children():
             child.destroy()
@@ -450,6 +456,19 @@ class PixelStudioApp(tk.Tk):
             self._settings_content_canvas.yview_moveto(0)
         for name, button in self._settings_category_buttons.items():
             button.configure(style='Accent.TButton' if name == category else 'Toolbar.TButton')
+        schema_category = next((item for item in SETTINGS_SCHEMA if item.key == category), None)
+        if schema_category is None:
+            return
+        content = self._settings_category_content
+        ttk.Label(content, text=tr(schema_category.title_key), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
+        if category == 'hotkeys':
+            ttk.Label(content, text=tr('settings.hotkeys_hint'), style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        for schema_group in schema_category.groups:
+            group = ttk.LabelFrame(content, text=tr(schema_group.title_key), padding=10)
+            group.pack(fill='x', pady=(0, 10))
+            for field in schema_group.fields:
+                self._settings_form_renderer.render(group, field)
+        return
         if category == 'hotkeys':
             self._show_hotkey_settings(self._settings_category_content)
             return
@@ -515,7 +534,7 @@ class PixelStudioApp(tk.Tk):
                 grid_width=int(self.setting_values["grid_width"].get()),
                 grid_height=int(self.setting_values["grid_height"].get()),
                 grid_color=self.setting_values["grid_color"].get().strip(),
-                checkerboard_background=self._settings_checkerboard.get(),
+                checkerboard_background=self.setting_values['checkerboard_background'].get(),
                 recent_files=self.settings.recent_files,
                 hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
                 language=self.settings.language,
