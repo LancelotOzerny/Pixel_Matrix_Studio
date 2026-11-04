@@ -6,6 +6,7 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from .localization import tr
+from .palette import Tooltip
 from .settings_schema import FieldType, SettingField
 
 
@@ -16,12 +17,15 @@ class SettingsFormRenderer:
 
     def render(self, parent: ttk.Frame, field: SettingField) -> None:
         if field.field_type is FieldType.BOOLEAN:
-            ttk.Checkbutton(parent, text=tr(field.label_key), variable=self.values[field.keys[0]]).pack(
-                anchor='w', pady=4)
+            widget = ttk.Checkbutton(parent, text=tr(field.label_key), variable=self.values[field.keys[0]])
+            widget.pack(anchor='w', pady=4)
+            Tooltip(widget, tr(field.title_key))
             return
         row = ttk.Frame(parent)
         row.pack(fill='x', pady=4)
-        ttk.Label(row, text=tr(field.label_key)).pack(side='left', padx=(0, 12))
+        label = ttk.Label(row, text=tr(field.label_key))
+        label.pack(side='left', padx=(0, 12))
+        Tooltip(label, tr(field.title_key))
         if field.field_type is FieldType.STRING:
             ttk.Entry(row, width=18, textvariable=self.values[field.keys[0]]).pack(side='right')
         elif field.field_type is FieldType.NUMBER:

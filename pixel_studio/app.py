@@ -16,7 +16,7 @@ from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
-from .settings_schema import SETTINGS_SCHEMA, FieldType, all_fields
+from .settings_schema import FieldType, all_fields, categories
 from .viewport import PixelViewport
 from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 
@@ -324,18 +324,17 @@ class PixelStudioApp(tk.Tk):
             hotkey = self.settings.hotkeys.get(tool, '')
             tooltip.text = f'{self.tool_titles[tool]} ({hotkey})' if hotkey else self.tool_titles[tool]
 
-    def _setting_value(self, key: str):
-        if key.startswith('hotkeys.'):
-            return self.settings.hotkeys.get(key.removeprefix('hotkeys.'), '')
-        return getattr(self.settings, key)
+    def _setting_value(self, field, index: int):
+        value = self.settings.get(field.section_code, field.group_code, field.key)
+        return value[index] if field.field_type is FieldType.SIZE else value
 
     def _create_setting_variables(self, window: tk.Toplevel) -> None:
         self.setting_values = {}
         for field in all_fields():
-            for key in field.keys:
+            for index, key in enumerate(field.keys):
                 if key in self.setting_values:
                     continue
-                value = self._setting_value(key)
+                value = self._setting_value(field, index)
                 variable_type = tk.BooleanVar if field.field_type is FieldType.BOOLEAN else tk.StringVar
                 self.setting_values[key] = variable_type(master=window, value=value)
         self._settings_hotkeys = {
@@ -396,7 +395,7 @@ class PixelStudioApp(tk.Tk):
         category_canvas.bind('<MouseWheel>',
                              lambda event: category_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units'))
         self._settings_category_buttons = {}
-        for schema_category in SETTINGS_SCHEMA:
+        for schema_category in categories():
             button = ttk.Button(category_list, text=tr(schema_category.title_key), style='Toolbar.TButton',
                                 command=lambda key=schema_category.key: self._show_settings_category(key))
             button.pack(fill='x', pady=3)
@@ -456,7 +455,7 @@ class PixelStudioApp(tk.Tk):
             self._settings_content_canvas.yview_moveto(0)
         for name, button in self._settings_category_buttons.items():
             button.configure(style='Accent.TButton' if name == category else 'Toolbar.TButton')
-        schema_category = next((item for item in SETTINGS_SCHEMA if item.key == category), None)
+        schema_category = next((item for item in categories() if item.key == category), None)
         if schema_category is None:
             return
         content = self._settings_category_content
@@ -527,6 +526,25 @@ class PixelStudioApp(tk.Tk):
         self.deiconify()
         self.lift()
 
+    def _configured_values_from_form(self):
+        settings = self.settings
+        for field in all_fields():
+            raw_values = [self.setting_values[key].get() for key in field.keys]
+            if field.field_type is FieldType.SIZE:
+                value = [int(value) for value in raw_values]
+            elif field.field_type is FieldType.NUMBER:
+                value = int(raw_values[0])
+            else:
+                value = raw_values[0]
+            numeric_values = value if isinstance(value, list) else [value]
+            if field.field_type in (FieldType.NUMBER, FieldType.SIZE):
+                if field.minimum is not None and any(item < field.minimum for item in numeric_values):
+                    raise ValueError
+                if field.maximum is not None and any(item > field.maximum for item in numeric_values):
+                    raise ValueError
+            settings = settings.with_value(field.section_code, field.group_code, field.key, value)
+        return settings.values
+
     def save_settings(self) -> None:
         try:
             settings = EditorSettings(
@@ -538,6 +556,7 @@ class PixelStudioApp(tk.Tk):
                 recent_files=self.settings.recent_files,
                 hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
                 language=self.settings.language,
+                values=self._configured_values_from_form(),
             )
         except ValueError:
             messagebox.showerror(tr('dialogs.settings_invalid'), tr('messages.settings_invalid'),

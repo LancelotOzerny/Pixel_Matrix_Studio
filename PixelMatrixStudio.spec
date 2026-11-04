@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('assets/icons', 'assets/icons'), ('assets/lang', 'assets/lang')],
+    datas=[('icon.ico', '.'), ('assets/icons', 'assets/icons'), ('assets/lang', 'assets/lang'), ('assets/settings.json', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

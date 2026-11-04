@@ -1,0 +1,215 @@
+{
+    "sections": [
+        {
+            "name": "settings.sections.appearance",
+            "code": "appearance"
+        },
+        {
+            "name": "settings.sections.hotkeys",
+            "code": "hotkeys"
+        }
+    ],
+    "settings": [
+        {
+            "section_code": "appearance",
+            "code": "image",
+            "name": "settings.groups.image",
+            "items": [
+                {
+                    "code": "background_color",
+                    "name": "settings.items.background_color",
+                    "title": "settings.titles.background_color",
+                    "type": "color",
+                    "default": "#FFF",
+                    "storage_keys": [
+                        "background_color"
+                    ]
+                },
+                {
+                    "code": "checkerboard_background",
+                    "name": "settings.items.checkerboard_background",
+                    "title": "settings.titles.checkerboard_background",
+                    "type": "boolean",
+                    "default": true,
+                    "storage_keys": [
+                        "checkerboard_background"
+                    ]
+                }
+            ]
+        },
+        {
+            "section_code": "appearance",
+            "code": "grid",
+            "name": "settings.groups.grid",
+            "items": [
+                {
+                    "code": "grid_size",
+                    "name": "settings.items.grid_size",
+                    "title": "settings.titles.grid_size",
+                    "type": "size",
+                    "default": [
+                        32,
+                        32
+                    ],
+                    "storage_keys": [
+                        "grid_width",
+                        "grid_height"
+                    ],
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                {
+                    "code": "grid_color",
+                    "name": "settings.items.grid_color",
+                    "title": "settings.titles.grid_color",
+                    "type": "color",
+                    "default": "#aaa",
+                    "storage_keys": [
+                        "grid_color"
+                    ]
+                }
+            ]
+        },
+        {
+            "section_code": "hotkeys",
+            "code": "system",
+            "name": "settings.groups.system",
+            "items": [
+                {
+                    "code": "export_png",
+                    "name": "settings.items.export_png",
+                    "title": "settings.titles.export_png",
+                    "type": "string",
+                    "default": "",
+                    "storage_keys": [
+                        "hotkeys.export_png"
+                    ]
+                }
+            ]
+        },
+        {
+            "section_code": "hotkeys",
+            "code": "view",
+            "name": "settings.groups.view",
+            "items": [
+                {
+                    "code": "toggle_checkerboard",
+                    "name": "settings.items.toggle_checkerboard",
+                    "title": "settings.titles.toggle_checkerboard",
+                    "type": "string",
+                    "default": "Ctrl+G",
+                    "storage_keys": [
+                        "hotkeys.toggle_checkerboard"
+                    ]
+                },
+                {
+                    "code": "fit_image",
+                    "name": "settings.items.fit_image",
+                    "title": "settings.titles.fit_image",
+                    "type": "string",
+                    "default": "",
+                    "storage_keys": [
+                        "hotkeys.fit_image"
+                    ]
+                },
+                {
+                    "code": "center_image",
+                    "name": "settings.items.center_image",
+                    "title": "settings.titles.center_image",
+                    "type": "string",
+                    "default": "",
+                    "storage_keys": [
+                        "hotkeys.center_image"
+                    ]
+                },
+                {
+                    "code": "zoom_in",
+                    "name": "settings.items.zoom_in",
+                    "title": "settings.titles.zoom_in",
+                    "type": "string",
+                    "default": "Ctrl++",
+                    "storage_keys": [
+                        "hotkeys.zoom_in"
+                    ]
+                },
+                {
+                    "code": "zoom_out",
+                    "name": "settings.items.zoom_out",
+                    "title": "settings.titles.zoom_out",
+                    "type": "string",
+                    "default": "Ctrl+-",
+                    "storage_keys": [
+                        "hotkeys.zoom_out"
+                    ]
+                }
+            ]
+        },
+        {
+            "section_code": "hotkeys",
+            "code": "editor",
+            "name": "settings.groups.editor",
+            "items": [
+                {
+                    "code": "select",
+                    "name": "settings.items.select",
+                    "title": "settings.titles.select",
+                    "type": "string",
+                    "default": "M",
+                    "storage_keys": [
+                        "hotkeys.select"
+                    ]
+                },
+                {
+                    "code": "pencil",
+                    "name": "settings.items.pencil",
+                    "title": "settings.titles.pencil",
+                    "type": "string",
+                    "default": "B",
+                    "storage_keys": [
+                        "hotkeys.pencil"
+                    ]
+                },
+                {
+                    "code": "eraser",
+                    "name": "settings.items.eraser",
+                    "title": "settings.titles.eraser",
+                    "type": "string",
+                    "default": "E",
+                    "storage_keys": [
+                        "hotkeys.eraser"
+                    ]
+                },
+                {
+                    "code": "fill",
+                    "name": "settings.items.fill",
+                    "title": "settings.titles.fill",
+                    "type": "string",
+                    "default": "G",
+                    "storage_keys": [
+                        "hotkeys.fill"
+                    ]
+                },
+                {
+                    "code": "eyedropper",
+                    "name": "settings.items.eyedropper",
+                    "title": "settings.titles.eyedropper",
+                    "type": "string",
+                    "default": "I",
+                    "storage_keys": [
+                        "hotkeys.eyedropper"
+                    ]
+                },
+                {
+                    "code": "pan",
+                    "name": "settings.items.pan",
+                    "title": "settings.titles.pan",
+                    "type": "string",
+                    "default": "V",
+                    "storage_keys": [
+                        "hotkeys.pan"
+                    ]
+                }
+            ]
+        }
+    ]
+}
