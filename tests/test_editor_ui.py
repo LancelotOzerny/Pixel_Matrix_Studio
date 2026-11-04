@@ -363,6 +363,13 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.current_color, BLACK)
         self.assertNotIn((255, 0, 0, 255), self.app.document.palette.values())
 
+    def test_language_fallback_refreshes_interface_without_restart(self):
+        self.app.change_language('missing-language')
+        self.app.update()
+        self.assertEqual(self.app.settings.language, 'ru')
+        self.assertTrue(self.app.header.winfo_exists())
+        self.assertFalse(self.errors)
+
 
 if __name__ == '__main__':
     unittest.main()

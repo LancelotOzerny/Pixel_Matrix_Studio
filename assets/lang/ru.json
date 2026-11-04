@@ -1,0 +1,59 @@
+{
+  "language": {"code": "ru", "name": "Русский"},
+  "app": {"title": "Pixel Forge", "untitled": "Безымянное"},
+  "menu": {
+    "file": "Файл", "editor": "Редактор Почтового Кода", "view": "Вид", "language": "Язык",
+    "new": "Создать     Ctrl+N", "open": "Открыть     Ctrl+O", "recent": "Недавнее",
+    "no_recent": "Нет недавних файлов", "save": "Сохранить     Ctrl+S",
+    "save_as": "Сохранить как…     Ctrl+Shift+S", "export_image": "Экспорт изображения",
+    "exit": "Выход", "undo": "Отменить     Ctrl+Z", "redo": "Повторить     Ctrl+Y",
+    "settings": "Настройки", "checkerboard": "Шахматный фон", "zoom_in": "Увеличить",
+    "zoom_out": "Уменьшить", "fit": "Вписать в окно", "center": "По центру"
+  },
+  "tools": {"select": "Выделение", "pencil": "Карандаш", "eraser": "Ластик", "fill": "Заливка", "eyedropper": "Пипетка", "pan": "Перемещение"},
+  "palette": {"title": "Палитра", "delete": "Удалить", "copy_hex": "Скопировать HEX"},
+  "status": {
+    "empty": "Откройте JSON  •  Колёсико — масштаб  •  Перетаскивание — перемещение",
+    "empty_menu": "Откройте JSON через меню «Файл» · Колёсико — масштаб · Перетаскивание — перемещение",
+    "document": "[{width}x{height}] {name}",
+    "palette_pick": "Выберите цвет на изображении для выбранной ячейки палитры"
+  },
+  "dialogs": {
+    "choose_color": "Выбрать цвет", "load_image": "Загрузить изображение из JSON", "save_png": "Сохранить PNG",
+    "save_json": "Сохранить JSON", "new_image": "Создать изображение", "no_image": "Нет изображения",
+    "read_error": "Ошибка чтения JSON", "save_error": "Ошибка сохранения", "save_json_error": "Ошибка сохранения JSON",
+    "settings_invalid": "Некорректные настройки", "settings_save_error": "Ошибка сохранения настроек",
+    "file_not_found": "Файл не найден", "unsaved": "Несохранённые изменения", "json_save": "Сохранение JSON"
+  },
+  "messages": {
+    "settings_invalid": "Укажите цвета в формате #RGB или #RRGGBB и положительные целые размеры сетки.",
+    "new_image_invalid": "Укажите размеры от 1 до 4096 пикселей и не более 2 000 000 пикселей всего.",
+    "file_not_found": "Файл не найден:\n{path}", "no_image": "Сначала загрузите JSON-файл.",
+    "file_open_elsewhere": "Этот файл открыт в другой вкладке.", "save_changes": "Сохранить изменения в {name}?"
+  },
+  "files": {"json": "JSON", "all": "Все файлы", "png": "PNG"},
+  "new_document": {"heading": "Новое изображение", "width": "Ширина, px", "height": "Высота, px", "cancel": "Отмена", "create": "Создать"},
+  "settings": {
+    "title": "Настройки", "categories": "Категории", "appearance": "Оформление", "hotkeys": "Горячие клавиши",
+    "save": "Сохранить", "cancel": "Отмена", "image": "Изображение", "background": "Фон",
+    "checkerboard": "Включить шахматную сетку", "grid": "Сетка", "size": "Размер", "pixels": " пикселей",
+    "line_color": "Цвет линии", "choose": "Выбрать…", "hotkeys_hint": "Введите сочетание, например Ctrl+G. Пустое поле отключает команду.",
+    "system": "Система", "view": "Вид", "editor": "Редактор", "export_png": "Экспорт PNG",
+    "toggle_checkerboard": "Переключить шахматный фон", "fit": "Вписать в окно", "center": "Разместить по центру",
+    "zoom_in": "Увеличить", "zoom_out": "Уменьшить"
+  },
+  "parser": {
+    "color": "Цвет '{symbol}': ожидается #RRGGBB, #RRGGBBAA или transparent.", "read": "Не удалось прочитать файл: {error}",
+    "json": "Ошибка JSON, строка {line}: {message}", "root": "Корень JSON должен быть объектом.",
+    "dimensions": "width и height должны быть целыми числами от 1 до 4096.", "too_large": "Слишком большое изображение: максимум 2 000 000 пикселей.",
+    "palette": "palette должен быть непустым объектом.", "palette_symbol": "Ключи palette должны состоять ровно из одного символа.",
+    "pixels_rows": "pixels должен содержать ровно {height} строк.", "pixels_width": "Строка {row}: ожидается ровно {width} символов.",
+    "unknown_symbol": "Неизвестный символ '{symbol}' в строке {row}, столбце {column}.", "name": "name должен быть непустой строкой."
+  },
+  "settings_validation": {
+    "color": "Цвет должен быть указан в формате #RGB или #RRGGBB.", "grid_size": "Ширина и высота сетки должны быть положительными целыми числами.",
+    "checkerboard": "Параметр шахматного фона должен быть булевым значением.", "recent": "Список недавних файлов должен содержать пути строками.",
+    "hotkeys": "Горячие клавиши должны быть словарём строк."
+  },
+  "viewport": {"placeholder": "Файл → Загрузить JSON"}
+}

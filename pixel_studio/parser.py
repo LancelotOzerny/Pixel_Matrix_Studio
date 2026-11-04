@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+from .localization import tr
+
 from .model import PixelDocument
 
 
@@ -17,7 +19,7 @@ def _parse_color(value: object, symbol: str) -> tuple[int, int, int, int]:
         return 0, 0, 0, 0
     if not isinstance(value, str) or not _HEX.fullmatch(value):
         raise PixelFormatError(
-            f"Цвет '{symbol}': ожидается #RRGGBB, #RRGGBBAA или transparent."
+            tr("parser.color", symbol=symbol)
         )
     digits = value[1:]
     if len(digits) == 6:
@@ -31,40 +33,40 @@ def load_document(path: str | Path) -> PixelDocument:
         with path.open("r", encoding="utf-8-sig") as stream:
             data = json.load(stream)
     except (OSError, UnicodeError) as exc:
-        raise PixelFormatError(f"Не удалось прочитать файл: {exc}") from exc
+        raise PixelFormatError(tr("parser.read", error=exc)) from exc
     except json.JSONDecodeError as exc:
-        raise PixelFormatError(f"Ошибка JSON, строка {exc.lineno}: {exc.msg}") from exc
+        raise PixelFormatError(tr("parser.json", line=exc.lineno, message=exc.msg)) from exc
 
     if not isinstance(data, dict):
-        raise PixelFormatError("Корень JSON должен быть объектом.")
+        raise PixelFormatError(tr("parser.root"))
     width, height = data.get("width"), data.get("height")
     if type(width) is not int or type(height) is not int or not (1 <= width <= 4096) or not (1 <= height <= 4096):
-        raise PixelFormatError("width и height должны быть целыми числами от 1 до 4096.")
+        raise PixelFormatError(tr("parser.dimensions"))
     if width * height > 2_000_000:
-        raise PixelFormatError("Слишком большое изображение: максимум 2 000 000 пикселей.")
+        raise PixelFormatError(tr("parser.too_large"))
 
     raw_palette = data.get("palette")
     if not isinstance(raw_palette, dict) or not raw_palette:
-        raise PixelFormatError("palette должен быть непустым объектом.")
+        raise PixelFormatError(tr("parser.palette"))
     palette = {}
     for symbol, color in raw_palette.items():
         if not isinstance(symbol, str) or len(symbol) != 1:
-            raise PixelFormatError("Ключи palette должны состоять ровно из одного символа.")
+            raise PixelFormatError(tr("parser.palette_symbol"))
         palette[symbol] = _parse_color(color, symbol)
 
     rows = data.get("pixels")
     if not isinstance(rows, list) or len(rows) != height:
-        raise PixelFormatError(f"pixels должен содержать ровно {height} строк.")
+        raise PixelFormatError(tr("parser.pixels_rows", height=height))
     for y, row in enumerate(rows, start=1):
         if not isinstance(row, str) or len(row) != width:
-            raise PixelFormatError(f"Строка {y}: ожидается ровно {width} символов.")
+            raise PixelFormatError(tr("parser.pixels_width", row=y, width=width))
         for x, symbol in enumerate(row, start=1):
             if symbol not in palette:
-                raise PixelFormatError(f"Неизвестный символ '{symbol}' в строке {y}, столбце {x}.")
+                raise PixelFormatError(tr("parser.unknown_symbol", symbol=symbol, row=y, column=x))
 
     name = data.get("name", data.get("fileName", path.stem))
     if not isinstance(name, str) or not name.strip():
-        raise PixelFormatError("name должен быть непустой строкой.")
+        raise PixelFormatError(tr("parser.name"))
     return PixelDocument(width, height, palette, tuple(rows), name.strip(), path, data)
 
 

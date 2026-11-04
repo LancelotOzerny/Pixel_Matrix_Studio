@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('assets/icons', 'assets/icons')],
+    datas=[('icon.ico', '.'), ('assets/icons', 'assets/icons'), ('assets/lang', 'assets/lang')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -19,8 +19,6 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
     name='PixelForge',
     debug=False,
@@ -36,4 +34,16 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon='icon.ico',
+    exclude_binaries=True,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='PixelForge',
 )

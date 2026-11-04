@@ -8,6 +8,7 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 from .editor import TRANSPARENT
+from .localization import tr
 from .theme import ACCENT_HOVER, BORDER, PANEL, TEXT
 
 
@@ -56,7 +57,8 @@ class PalettePanel(ttk.Frame):
         self._add_hovered = self._add_pressed = False
         self._add_release_job = None
 
-        ttk.Label(self, text='Палитра', background=PANEL).pack(pady=(10, 0))
+        self.title_label = ttk.Label(self, text=tr('palette.title'), background=PANEL)
+        self.title_label.pack(pady=(10, 0))
         self._separator().pack(fill='x', padx=10, pady=(5, 10))
         self.current = tk.Canvas(self, height=self.WIDTH - 20, bg=PANEL, highlightthickness=0)
         self.current.pack(fill='x', padx=10)
@@ -98,7 +100,7 @@ class PalettePanel(ttk.Frame):
         self._separator().pack(fill='x', padx=10, pady=(5, 10))
         footer = ttk.Frame(self, style='Panel.TFrame')
         footer.pack(fill='x', padx=10, pady=(0, 10))
-        ttk.Button(footer, text='Добавить', cursor='hand2', command=self.on_add).pack(side='right')
+        ttk.Button(footer, text=tr('new_document.create'), cursor='hand2', command=self.on_add).pack(side='right')
 
         footer.destroy()
 
@@ -126,6 +128,9 @@ class PalettePanel(ttk.Frame):
             self._draw_current()
             self._draw_colors()
         self._set_hex(selected)
+
+    def refresh_text(self):
+        self.title_label.configure(text=tr('palette.title'))
 
     def _resize_current(self, event):
         if self.current.winfo_height() != event.width:
@@ -243,9 +248,9 @@ class PalettePanel(ttk.Frame):
             return
         menu = tk.Menu(self, tearoff=False, bg=PANEL, fg=TEXT, activebackground=ACCENT_HOVER,
                        activeforeground='#ffffff', bd=1, relief='flat')
-        menu.add_command(label='Удалить', state='disabled' if color == TRANSPARENT else 'normal',
+        menu.add_command(label=tr('palette.delete'), state='disabled' if color == TRANSPARENT else 'normal',
                          command=lambda: self.on_delete(color))
-        menu.add_command(label='Скопировать HEX', command=lambda: self._copy_hex(color))
+        menu.add_command(label=tr('palette.copy_hex'), command=lambda: self._copy_hex(color))
         menu.tk_popup(event.x_root, event.y_root)
 
     def _copy_hex(self, color):

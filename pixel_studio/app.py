@@ -2,6 +2,7 @@ import tkinter as tk
 import random
 from dataclasses import replace
 from .editor import Editor, BLACK
+from .localization import localization, tr
 from .palette import PalettePanel, Tooltip, color_hex
 from .tool_panel import FloatingToolPanel, ToolIconButton
 from pathlib import Path
@@ -21,7 +22,6 @@ from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_H
 class PixelStudioApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Pixel Forge")
         apply_theme(self)
         self._set_window_icon()
         self.geometry("1050x720")
@@ -32,6 +32,11 @@ class PixelStudioApp(tk.Tk):
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        localization.reload()
+        localization.set_language(self.settings.language)
+        if self.settings.language != localization.language_code:
+            self.settings = replace(self.settings, language=localization.language_code)
+        self.title(tr('app.title'))
         self.checkerboard_enabled = tk.BooleanVar(value=self.settings.checkerboard_background)
         self.tool_titles: dict[str, str] = {}
         self.tool_tooltips: dict[str, Tooltip] = {}
@@ -66,29 +71,32 @@ class PixelStudioApp(tk.Tk):
     def _make_menu(self) -> None:
         # Styled application menu bar. Native Windows menubars cannot be themed reliably.
         self.header = ttk.Frame(self, style='Header.TFrame')
-        self.header.pack(side='top', fill='x')
+        pack_options = {'side': 'top', 'fill': 'x'}
+        if hasattr(self, 'editor_frame'):
+            pack_options['before'] = self.editor_frame
+        self.header.pack(**pack_options)
         brand = ttk.Frame(self.header, style='Header.TFrame')
         brand.pack(side='left', padx=(16, 22), pady=9)
         ttk.Label(brand, text='◆', foreground=ACCENT_HOVER,
                   background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
-        ttk.Label(brand, text='Pixel Forge', style='Title.TLabel').pack(side='left')
+        ttk.Label(brand, text=tr('app.title'), style='Title.TLabel').pack(side='left')
         self.file_menu = self._popup_menu()
         self.recent_menu = self._popup_menu()
         self.export_menu = self._popup_menu()
         self.export_menu.add_command(label='PNG', command=self.export_png)
-        self.file_menu_button = ttk.Button(self.header, text='Файл  ▾', style='Toolbar.TButton',
+        self.file_menu_button = ttk.Button(self.header, text=tr('menu.file') + '  ▾', style='Toolbar.TButton',
                                            command=self._show_file_menu)
         self.file_menu_button.pack(side='left', padx=2, pady=9)
         groups = [
-            ('Редактор', [('Отменить     Ctrl+Z', lambda: self.history_action('undo')),
-                           ('Повторить     Ctrl+Y', lambda: self.history_action('redo')),
-                           ('Настройки', self.show_settings)]),
-            ('Вид', [('Шахматный фон', self.toggle_checkerboard, 'check'),
+            (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
+                           (tr('menu.redo'), lambda: self.history_action('redo')),
+                           (tr('menu.settings'), self.show_settings)]),
+            (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
                      (None, None),
-                     ('Увеличить', lambda: self.viewport.zoom_in()),
-                     ('Уменьшить', lambda: self.viewport.zoom_out()),
-                     ('Вписать в окно', lambda: self._view_action('fit')),
-                     ('По центру', lambda: self._view_action('center'))]),
+                     (tr('menu.zoom_in'), lambda: self.viewport.zoom_in()),
+                     (tr('menu.zoom_out'), lambda: self.viewport.zoom_out()),
+                     (tr('menu.fit'), lambda: self._view_action('fit')),
+                     (tr('menu.center'), lambda: self._view_action('center'))]),
         ]
         for title, items in groups:
             button = ttk.Button(self.header, text=title + '  ▾', style='Toolbar.TButton')
@@ -102,8 +110,19 @@ class PixelStudioApp(tk.Tk):
                     menu.add_checkbutton(label=label, variable=self.checkerboard_enabled, command=action)
                 else:
                     menu.add_command(label=label, command=action)
+            if title == tr('menu.view'):
+                language_menu = self._popup_menu()
+                self.language_code = tk.StringVar(value=localization.language_code)
+                for code, name in localization.available_languages().items():
+                    language_menu.add_radiobutton(label=name, value=code, variable=self.language_code,
+                                                   command=lambda code=code: self.change_language(code))
+                menu.add_separator()
+                menu.add_cascade(label=tr('menu.language'), menu=language_menu)
             button.configure(command=lambda b=button, m=menu: m.tk_popup(
                 b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+        if getattr(self, '_shortcuts_bound', False):
+            return
+        self._shortcuts_bound = True
         self.bind_all('<Control-o>', lambda event: self.load_file())
         self.bind_all('<Control-n>', lambda event: self.create_document())
         self.bind_all('<Control-w>', lambda event: self.close_tab())
@@ -125,27 +144,49 @@ class PixelStudioApp(tk.Tk):
         return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
                        activeforeground='#ffffff', bd=1, relief='flat', font=('Segoe UI', 10))
 
+    def change_language(self, code: str) -> None:
+        selected = localization.set_language(code)
+        self.settings = replace(self.settings, language=selected)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            pass
+        self.title(tr('app.title'))
+        self.header.destroy()
+        self._make_menu()
+        for tool in self.tool_titles:
+            self.tool_titles[tool] = tr(f'tools.{tool}')
+        self._update_tooltips()
+        self.palette_panel.refresh_text()
+        for _, viewport in self.tabs.values():
+            viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
+        self.empty_viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self._close_settings()
+            self.show_settings()
+        self._tab_changed()
+
     def _show_file_menu(self):
         self._populate_recent_menu()
         self.file_menu.delete(0, 'end')
-        self.file_menu.add_command(label='Создать     Ctrl+N', command=self.create_document)
-        self.file_menu.add_command(label='Открыть     Ctrl+O', command=self.load_file)
-        self.file_menu.add_cascade(label='Недавнее', menu=self.recent_menu)
+        self.file_menu.add_command(label=tr('menu.new'), command=self.create_document)
+        self.file_menu.add_command(label=tr('menu.open'), command=self.load_file)
+        self.file_menu.add_cascade(label=tr('menu.recent'), menu=self.recent_menu)
         self.file_menu.add_separator()
-        self.file_menu.add_command(label='Сохранить     Ctrl+S', command=self.save_file)
-        self.file_menu.add_command(label='Сохранить как…     Ctrl+Shift+S',
+        self.file_menu.add_command(label=tr('menu.save'), command=self.save_file)
+        self.file_menu.add_command(label=tr('menu.save_as'),
                                    command=lambda: self.save_file(save_as=True))
         self.file_menu.add_separator()
-        self.file_menu.add_cascade(label='Экспорт изображения', menu=self.export_menu)
+        self.file_menu.add_cascade(label=tr('menu.export_image'), menu=self.export_menu)
         self.file_menu.add_separator()
-        self.file_menu.add_command(label='Выход', command=self.request_exit)
+        self.file_menu.add_command(label=tr('menu.exit'), command=self.request_exit)
         self.file_menu.tk_popup(self.file_menu_button.winfo_rootx(),
                                 self.file_menu_button.winfo_rooty() + self.file_menu_button.winfo_height())
 
     def _populate_recent_menu(self):
         self.recent_menu.delete(0, 'end')
         if not self.settings.recent_files:
-            self.recent_menu.add_command(label='Нет недавних файлов', state='disabled')
+            self.recent_menu.add_command(label=tr('menu.no_recent'), state='disabled')
             return
         for raw_path in self.settings.recent_files:
             path = Path(raw_path)
@@ -251,9 +292,8 @@ class PixelStudioApp(tk.Tk):
         self.tool_buttons = {}
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         assets = resource_root / 'assets' / 'icons'
-        for tool, title in [('select', 'Выделение'), ('pencil', 'Карандаш'),
-                            ('eraser', 'Ластик'), ('fill', 'Заливка'),
-                            ('eyedropper', 'Пипетка'), ('pan', 'Перемещение')]:
+        for tool in ('select', 'pencil', 'eraser', 'fill', 'eyedropper', 'pan'):
+            title = tr(f'tools.{tool}')
             button = ToolIconButton(tools, assets / f'{tool}.png',
                                     command=lambda tool=tool: self.select_tool(tool))
             button.pack(pady=3)
@@ -265,7 +305,7 @@ class PixelStudioApp(tk.Tk):
         self.select_tool(self.active_tool)
         self._update_tooltips()
         self.palette_panel.update_colors(None, self.current_color)
-        self.status = tk.StringVar(value='Откройте JSON  •  Колёсико — масштаб  •  Перетаскивание — перемещение')
+        self.status = tk.StringVar(value=tr('status.empty'))
         ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
 
     def _make_settings_ui(self) -> None:
@@ -287,7 +327,7 @@ class PixelStudioApp(tk.Tk):
         row.pack(fill="x")
         ttk.Label(row, text=label).pack(side="left", padx=(0, 12))
         ttk.Entry(row, textvariable=self.setting_values[key], width=12).pack(side="left")
-        ttk.Button(row, text="Выбрать…", command=lambda: self._choose_color(key)).pack(side="left", padx=8)
+        ttk.Button(row, text=tr('settings.choose'), command=lambda: self._choose_color(key)).pack(side="left", padx=8)
 
     def _choose_color(self, key: str) -> None:
         current = self.setting_values[key].get().strip()
@@ -295,7 +335,7 @@ class PixelStudioApp(tk.Tk):
             self.winfo_rgb(current)
         except tk.TclError:
             current = getattr(self.settings, key)
-        _, color = colorchooser.askcolor(color=current, parent=self.settings_window or self, title="Выбрать цвет")
+        _, color = colorchooser.askcolor(color=current, parent=self.settings_window or self, title=tr('dialogs.choose_color'))
         if color:
             self.setting_values[key].set(color)
 
@@ -309,7 +349,7 @@ class PixelStudioApp(tk.Tk):
 
         window = tk.Toplevel(self)
         self.settings_window = window
-        window.title('Настройки')
+        window.title(tr('settings.title'))
         window.geometry('780x500')
         window.minsize(620, 380)
         window.transient(self)
@@ -332,7 +372,7 @@ class PixelStudioApp(tk.Tk):
         navigation = ttk.Frame(main, style='Panel.TFrame', width=190)
         navigation.pack(side='left', fill='y')
         navigation.pack_propagate(False)
-        ttk.Label(navigation, text='Категории', background=PANEL, foreground=ACCENT_HOVER,
+        ttk.Label(navigation, text=tr('settings.categories'), background=PANEL, foreground=ACCENT_HOVER,
                   font=('Segoe UI Semibold', 11)).pack(anchor='w', padx=14, pady=(16, 8))
         category_scroll = ttk.Scrollbar(navigation, orient='vertical')
         category_scroll.pack(side='right', fill='y', pady=(0, 12))
@@ -347,11 +387,11 @@ class PixelStudioApp(tk.Tk):
         category_canvas.bind('<MouseWheel>',
                              lambda event: category_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units'))
         self._settings_category_buttons = {}
-        button = ttk.Button(category_list, text='Оформление', style='Toolbar.TButton',
+        button = ttk.Button(category_list, text=tr('settings.appearance'), style='Toolbar.TButton',
                             command=lambda: self._show_settings_category('appearance'))
         button.pack(fill='x', pady=3)
         self._settings_category_buttons['appearance'] = button
-        hotkeys_button = ttk.Button(category_list, text='Горячие клавиши', style='Toolbar.TButton',
+        hotkeys_button = ttk.Button(category_list, text=tr('settings.hotkeys'), style='Toolbar.TButton',
                                     command=lambda: self._show_settings_category('hotkeys'))
         hotkeys_button.pack(fill='x', pady=3)
         self._settings_category_buttons['hotkeys'] = hotkeys_button
@@ -376,8 +416,8 @@ class PixelStudioApp(tk.Tk):
         self._settings_category_content = settings_content
         footer = ttk.Frame(right)
         footer.pack(fill='x', pady=(16, 0))
-        ttk.Button(footer, text='Отмена', command=self._close_settings).pack(side='right')
-        ttk.Button(footer, text='Сохранить', style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
+        ttk.Button(footer, text=tr('settings.cancel'), command=self._close_settings).pack(side='right')
+        ttk.Button(footer, text=tr('settings.save'), style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
         self._show_settings_category(category)
 
     def _center_settings_window(self) -> None:
@@ -416,36 +456,37 @@ class PixelStudioApp(tk.Tk):
         if category != 'appearance':
             return
         content = self._settings_category_content
-        ttk.Label(content, text='Оформление', style='Section.TLabel').pack(anchor='w', pady=(0, 16))
-        image = ttk.LabelFrame(content, text='Изображение', padding=12)
+        ttk.Label(content, text=tr('settings.appearance'), style='Section.TLabel').pack(anchor='w', pady=(0, 16))
+        image = ttk.LabelFrame(content, text=tr('settings.image'), padding=12)
         image.pack(fill='x', pady=(0, 12))
-        self._make_color_setting(image, 'Фон', 'background_color')
-        ttk.Checkbutton(image, text='Включить шахматную сетку',
+        self._make_color_setting(image, tr('settings.background'), 'background_color')
+        ttk.Checkbutton(image, text=tr('settings.checkerboard'),
                         variable=self._settings_checkerboard).pack(anchor='w', pady=(10, 0))
-        grid = ttk.LabelFrame(content, text='Сетка', padding=12)
+        grid = ttk.LabelFrame(content, text=tr('settings.grid'), padding=12)
         grid.pack(fill='x')
         size_row = ttk.Frame(grid)
         size_row.pack(fill='x', pady=(0, 8))
-        ttk.Label(size_row, text='Размер').pack(side='left', padx=(0, 12))
+        ttk.Label(size_row, text=tr('settings.size')).pack(side='left', padx=(0, 12))
         ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
                     textvariable=self.setting_values['grid_width']).pack(side='left')
         ttk.Label(size_row, text=' × ').pack(side='left')
         ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
                     textvariable=self.setting_values['grid_height']).pack(side='left')
-        ttk.Label(size_row, text=' пикселей').pack(side='left')
-        self._make_color_setting(grid, 'Цвет линии', 'grid_color')
+        ttk.Label(size_row, text=tr('settings.pixels')).pack(side='left')
+        self._make_color_setting(grid, tr('settings.line_color'), 'grid_color')
 
     def _show_hotkey_settings(self, content: ttk.Frame) -> None:
-        ttk.Label(content, text='Горячие клавиши', style='Section.TLabel').pack(anchor='w', pady=(0, 8))
-        ttk.Label(content, text='Введите сочетание, например Ctrl+G. Пустое поле отключает команду.',
+        ttk.Label(content, text=tr('settings.hotkeys'), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
+        ttk.Label(content, text=tr('settings.hotkeys_hint'),
                   style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
         groups = [
-            ('Система', [('Экспорт PNG', 'export_png')]),
-            ('Вид', [('Переключить шахматный фон', 'toggle_checkerboard'),
-                     ('Вписать в окно', 'fit_image'), ('Разместить по центру', 'center_image'),
-                     ('Увеличить', 'zoom_in'), ('Уменьшить', 'zoom_out')]),
-            ('Редактор', [('Выделение', 'select'), ('Карандаш', 'pencil'), ('Ластик', 'eraser'),
-                          ('Заливка', 'fill'), ('Пипетка', 'eyedropper'), ('Перемещение', 'pan')]),
+            (tr('settings.system'), [(tr('settings.export_png'), 'export_png')]),
+            (tr('settings.view'), [(tr('settings.toggle_checkerboard'), 'toggle_checkerboard'),
+                     (tr('settings.fit'), 'fit_image'), (tr('settings.center'), 'center_image'),
+                     (tr('settings.zoom_in'), 'zoom_in'), (tr('settings.zoom_out'), 'zoom_out')]),
+            (tr('settings.editor'), [(tr('tools.select'), 'select'), (tr('tools.pencil'), 'pencil'),
+                          (tr('tools.eraser'), 'eraser'), (tr('tools.fill'), 'fill'),
+                          (tr('tools.eyedropper'), 'eyedropper'), (tr('tools.pan'), 'pan')]),
         ]
         for group_name, bindings in groups:
             group = ttk.LabelFrame(content, text=group_name, padding=10)
@@ -477,16 +518,16 @@ class PixelStudioApp(tk.Tk):
                 checkerboard_background=self._settings_checkerboard.get(),
                 recent_files=self.settings.recent_files,
                 hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
+                language=self.settings.language,
             )
         except ValueError:
-            messagebox.showerror("Некорректные настройки",
-                                 "Укажите цвета в формате #RGB или #RRGGBB и положительные целые размеры сетки.",
+            messagebox.showerror(tr('dialogs.settings_invalid'), tr('messages.settings_invalid'),
                                  parent=self.settings_window or self)
             return
         try:
             self.settings_store.save(settings)
         except OSError as exc:
-            messagebox.showerror("Ошибка сохранения настроек", str(exc), parent=self.settings_window or self)
+            messagebox.showerror(tr('dialogs.settings_save_error'), str(exc), parent=self.settings_window or self)
             return
         self.settings = settings
         self.checkerboard_enabled.set(settings.checkerboard_background)
@@ -514,9 +555,10 @@ class PixelStudioApp(tk.Tk):
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:
-            self.status.set("Откройте JSON через меню «Файл» · Колёсико — масштаб · Перетаскивание — перемещение")
+            self.status.set(tr('status.empty_menu'))
             return
-        self.status.set(f"[{document.width}x{document.height}] {document.source.name if document.source else document.name}")
+        self.status.set(tr('status.document', width=document.width, height=document.height,
+                           name=document.source.name if document.source else document.name))
 
     def close_tab(self, tab_id: str | None = None) -> None:
         selected = tab_id if tab_id is not None else self.notebook.select()
@@ -543,7 +585,7 @@ class PixelStudioApp(tk.Tk):
 
     def load_file(self) -> None:
         path = filedialog.askopenfilename(
-            title="Загрузить изображение из JSON", filetypes=[("JSON", "*.json"), ("Все файлы", "*.*")]
+            title=tr('dialogs.load_image'), filetypes=[(tr('files.json'), "*.json"), (tr('files.all'), "*.*")]
         )
         if not path:
             return
@@ -551,7 +593,7 @@ class PixelStudioApp(tk.Tk):
 
     def create_document(self) -> None:
         dialog = tk.Toplevel(self)
-        dialog.title('Создать изображение')
+        dialog.title(tr('dialogs.new_image'))
         dialog.configure(bg=BG)
         dialog.resizable(False, False)
         dialog.transient(self)
@@ -559,14 +601,14 @@ class PixelStudioApp(tk.Tk):
         dialog.geometry(f'+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 80}')
         form = ttk.Frame(dialog, padding=18)
         form.pack(fill='both', expand=True)
-        ttk.Label(form, text='Новое изображение', style='Section.TLabel').grid(
+        ttk.Label(form, text=tr('new_document.heading'), style='Section.TLabel').grid(
             row=0, column=0, columnspan=2, sticky='w', pady=(0, 14))
         width = tk.StringVar(value='16')
         height = tk.StringVar(value='16')
-        ttk.Label(form, text='Ширина, px').grid(row=1, column=0, sticky='w', padx=(0, 10), pady=4)
+        ttk.Label(form, text=tr('new_document.width')).grid(row=1, column=0, sticky='w', padx=(0, 10), pady=4)
         width_input = ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=width)
         width_input.grid(row=1, column=1, sticky='ew', pady=4)
-        ttk.Label(form, text='Высота, px').grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
+        ttk.Label(form, text=tr('new_document.height')).grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
         ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=height).grid(row=2, column=1, sticky='ew', pady=4)
 
         def submit():
@@ -575,8 +617,7 @@ class PixelStudioApp(tk.Tk):
                 if not (1 <= image_width <= 4096 and 1 <= image_height <= 4096 and image_width * image_height <= 2_000_000):
                     raise ValueError
             except ValueError:
-                messagebox.showerror('Создать изображение',
-                                     'Укажите размеры от 1 до 4096 пикселей и не более 2 000 000 пикселей всего.',
+                messagebox.showerror(tr('dialogs.new_image'), tr('messages.new_image_invalid'),
                                      parent=dialog)
                 return
             dialog.destroy()
@@ -584,15 +625,15 @@ class PixelStudioApp(tk.Tk):
 
         buttons = ttk.Frame(form)
         buttons.grid(row=3, column=0, columnspan=2, sticky='e', pady=(14, 0))
-        ttk.Button(buttons, text='Отмена', command=dialog.destroy).pack(side='right')
-        ttk.Button(buttons, text='Создать', style='Accent.TButton', command=submit).pack(side='right', padx=(0, 8))
+        ttk.Button(buttons, text=tr('new_document.cancel'), command=dialog.destroy).pack(side='right')
+        ttk.Button(buttons, text=tr('new_document.create'), style='Accent.TButton', command=submit).pack(side='right', padx=(0, 8))
         dialog.bind('<Return>', lambda event: submit())
         dialog.bind('<Escape>', lambda event: dialog.destroy())
         width_input.focus_set()
 
     def _create_document(self, width: int, height: int) -> None:
         document = PixelDocument(width, height, {'.': (0, 0, 0, 0)},
-                                 tuple('.' * width for _ in range(height)), 'Безымянное', None)
+                                 tuple('.' * width for _ in range(height)), tr('app.untitled'), None)
         self._show_document(document)
 
     def _open_dropped_files(self, paths: list[str]) -> None:
@@ -603,7 +644,7 @@ class PixelStudioApp(tk.Tk):
     def open_recent(self, path: str | Path) -> None:
         path = Path(path)
         if not path.is_file():
-            messagebox.showerror('Файл не найден', f'Файл не найден:\n{path}', parent=self)
+            messagebox.showerror(tr('dialogs.file_not_found'), tr('messages.file_not_found', path=path), parent=self)
             return
         self.open_file(path)
 
@@ -629,7 +670,7 @@ class PixelStudioApp(tk.Tk):
                     return
             document = load_document(path)
         except (PixelFormatError, OSError, ValueError) as exc:
-            messagebox.showerror("Ошибка чтения JSON", str(exc), parent=self)
+            messagebox.showerror(tr('dialogs.read_error'), str(exc), parent=self)
             return
         self._add_recent_file(path)
         self._show_document(document)
@@ -659,19 +700,19 @@ class PixelStudioApp(tk.Tk):
         self.viewport.finish()
         document = self.document
         if document is None:
-            messagebox.showinfo("Нет изображения", "Сначала загрузите JSON-файл.", parent=self)
+            messagebox.showinfo(tr('dialogs.no_image'), tr('messages.no_image'), parent=self)
             return
         destination = filedialog.asksaveasfilename(
-            title="Сохранить PNG", defaultextension=".png",
+            title=tr('dialogs.save_png'), defaultextension=".png",
             initialfile=f"{document.source.stem if document.source else document.name}.png",
-            filetypes=[("PNG", "*.png")]
+            filetypes=[(tr('files.png'), "*.png")]
         )
         if not destination:
             return
         try:
             save_png(document, destination)
         except OSError as exc:
-            messagebox.showerror("Ошибка сохранения", str(exc), parent=self)
+            messagebox.showerror(tr('dialogs.save_error'), str(exc), parent=self)
             return
         self._tab_changed()
 
@@ -697,7 +738,7 @@ class PixelStudioApp(tk.Tk):
         if self.current_color == (0, 0, 0, 0) or self.viewport.editor is None:
             return
         self._palette_color_target = self.current_color
-        self.status.set('Выберите цвет на изображении для выбранной ячейки палитры')
+        self.status.set(tr('status.palette_pick'))
 
     def pick_palette_color(self, color):
         target = self._palette_color_target
@@ -711,7 +752,7 @@ class PixelStudioApp(tk.Tk):
         if self.current_color == (0, 0, 0, 0):
             return
         _, value = colorchooser.askcolor(color=color_hex(self.current_color)[:7], parent=self,
-                                         title='Выбрать цвет')
+                                         title=tr('dialogs.choose_color'))
         if value:
             red, green, blue = (int(value[index:index + 2], 16) for index in (1, 3, 5))
             self.edit_palette_color(self.current_color, (red, green, blue, 255))
@@ -785,20 +826,20 @@ class PixelStudioApp(tk.Tk):
         document = viewport.editor.document
         path = document.source
         if save_as or path is None:
-            destination = filedialog.asksaveasfilename(parent=self, title='Сохранить JSON',
+            destination = filedialog.asksaveasfilename(parent=self, title=tr('dialogs.save_json'),
                 defaultextension='.json', initialfile=path.name if path else document.name + '.json',
-                filetypes=[('JSON', '*.json')])
+                filetypes=[(tr('files.json'), '*.json')])
             if not destination:
                 return False
             path = Path(destination).resolve()
             if any(key != str(viewport) and doc.source and doc.source.resolve() == path
                    for key, (doc, _) in self.tabs.items()):
-                messagebox.showerror('Сохранение JSON', 'Этот файл открыт в другой вкладке.', parent=self)
+                messagebox.showerror(tr('dialogs.json_save'), tr('messages.file_open_elsewhere'), parent=self)
                 return False
         try:
             save_document(document, path)
         except (OSError, ValueError) as exc:
-            messagebox.showerror('Ошибка сохранения JSON', str(exc), parent=self)
+            messagebox.showerror(tr('dialogs.save_json_error'), str(exc), parent=self)
             return False
         # The path belongs to the tab, including when navigating history.
         editor = viewport.editor
@@ -813,8 +854,8 @@ class PixelStudioApp(tk.Tk):
         document, viewport = self.tabs[tab_id]
         if not viewport.editor.dirty:
             return True
-        answer = messagebox.askyesnocancel('Несохранённые изменения',
-            f'Сохранить изменения в {document.source.name if document.source else document.name}?', parent=self)
+        answer = messagebox.askyesnocancel(tr('dialogs.unsaved'),
+            tr('messages.save_changes', name=document.source.name if document.source else document.name), parent=self)
         if answer is None:
             return False
         return not answer or self.save_file(tab_id=tab_id)

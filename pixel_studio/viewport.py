@@ -2,6 +2,7 @@ import tkinter as tk
 import math
 
 from .editor import BLACK, TRANSPARENT
+from .localization import tr
 
 from PIL import Image, ImageTk
 
@@ -37,7 +38,7 @@ class PixelViewport(tk.Frame):
         self._has_transparency = False
         self._refresh_id: str | None = None
         self._bind_events()
-        self.canvas.create_text(0, 0, text="Файл → Загрузить JSON", fill="#cdd4e2", font=("Arial", 16), tags="placeholder")
+        self.canvas.create_text(0, 0, text=tr("viewport.placeholder"), fill="#cdd4e2", font=("Arial", 16), tags="placeholder")
         self.canvas.bind("<Configure>", self._on_resize)
         self.set_background(background_color)
 
