@@ -278,12 +278,17 @@ class PixelStudioApp(tk.Tk):
         panes = tk.PanedWindow(body, orient='horizontal', bg=BORDER, bd=0, sashwidth=5,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
         panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.editor_panes = panes
+        self._palette_width_initialized = False
+        self._palette_width_adjustment = None
         self.workspace = ttk.Frame(panes)
         self.palette_panel = PalettePanel(panes, self.select_color, self.add_palette_color,
                                           self.delete_palette_color, self.edit_palette_color,
                                           self.activate_eyedropper, self.choose_palette_color)
         panes.add(self.workspace, minsize=300)
         panes.add(self.palette_panel, minsize=200, width=200)
+        panes.bind('<Configure>', self._schedule_palette_width_limit, add='+')
+        panes.bind('<B1-Motion>', self._schedule_palette_width_limit, add='+')
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
         self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
@@ -309,6 +314,21 @@ class PixelStudioApp(tk.Tk):
         self.palette_panel.update_colors(None, self.current_color)
         self.status = tk.StringVar(value=tr('status.empty'))
         ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
+
+    def _schedule_palette_width_limit(self, event=None):
+        if self._palette_width_adjustment is None:
+            self._palette_width_adjustment = self.after_idle(self._limit_palette_width)
+
+    def _limit_palette_width(self):
+        self._palette_width_adjustment = None
+        panes = self.editor_panes
+        if panes.winfo_width() <= 1 or not self.palette_panel.winfo_exists():
+            return
+        maximum = min(300, max(200, panes.winfo_width() - 300))
+        current = self.palette_panel.winfo_width()
+        target = 200 if not self._palette_width_initialized else min(max(current, 200), maximum)
+        self._palette_width_initialized = True
+        panes.sash_place(0, max(300, panes.winfo_width() - target), 0)
 
     def _make_settings_ui(self) -> None:
         self.settings_window: tk.Toplevel | None = None

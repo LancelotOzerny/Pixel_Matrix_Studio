@@ -370,6 +370,14 @@ class EditorUITests(unittest.TestCase):
         self.assertTrue(self.app.header.winfo_exists())
         self.assertFalse(self.errors)
 
+    def test_palette_panel_starts_at_200px_and_is_limited_to_300px(self):
+        self.app.update_idletasks()
+        self.assertLessEqual(self.app.palette_panel.winfo_width(), 205)
+        self.app.editor_panes.sash_place(0, 100, 0)
+        self.app._limit_palette_width()
+        self.app.update_idletasks()
+        self.assertLessEqual(self.app.palette_panel.winfo_width(), 305)
+
 
 if __name__ == '__main__':
     unittest.main()
