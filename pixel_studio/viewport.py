@@ -23,10 +23,12 @@ class PixelViewport(tk.Frame):
         self.on_change = lambda: None
         self.on_color = lambda color: None
         self.on_palette_pick = lambda color: False
+        self.on_selection_menu = lambda event: None
         self._gesture = None
         self._last_pixel = None
         self._original: Image.Image | None = None
         self._preview: ImageTk.PhotoImage | None = None
+        self._selection_preview: ImageTk.PhotoImage | None = None
         self._zoom = 12
         self._image_item: int | None = None
         self._needs_center = False
@@ -111,6 +113,7 @@ class PixelViewport(tk.Frame):
         self.canvas.bind("<ButtonPress-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", self._release)
+        self.canvas.bind("<ButtonPress-3>", self._selection_context_menu)
         self.canvas.bind("<ButtonPress-2>", self._start_pan)
         self.canvas.bind("<B2-Motion>", self._pan)
         self.canvas.bind("<ButtonRelease-2>", self._end_pan)
@@ -227,10 +230,23 @@ class PixelViewport(tk.Frame):
         x0, y0 = self.canvas.coords(self._image_item)
         dx, dy = self.editor.move_offset
         a, b, c, d = self.editor.selection
+        if (dx, dy) != (0, 0):
+            colors = self.editor.selection_colors()
+            image = Image.new('RGBA', (c - a, d - b))
+            image.putdata([color for row in colors for color in row])
+            scaled = image.resize((image.width * self._zoom, image.height * self._zoom), Image.Resampling.NEAREST)
+            self._selection_preview = ImageTk.PhotoImage(scaled)
+            self.canvas.create_image(x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom,
+                                     image=self._selection_preview, anchor='nw', tags=('artwork', 'selection'))
         self.canvas.create_rectangle(x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom,
                                      x0 + (c + dx) * self._zoom, y0 + (d + dy) * self._zoom,
                                      outline="#ffffff", dash=(4, 4), width=2,
                                      tags=("artwork", "selection"))
+
+    def _selection_context_menu(self, event):
+        self.canvas.focus_set()
+        if self.editor is not None:
+            self.on_selection_menu(event)
 
     def _press(self, event):
         self.canvas.focus_set()

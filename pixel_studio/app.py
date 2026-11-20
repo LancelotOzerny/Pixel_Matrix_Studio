@@ -1,7 +1,7 @@
 import tkinter as tk
 import random
 from dataclasses import replace
-from .editor import Editor, BLACK
+from .editor import Editor, BLACK, TRANSPARENT
 from .localization import localization, tr
 from .palette import PalettePanel, Tooltip, color_hex
 from .tool_panel import FloatingToolPanel, ToolIconButton
@@ -30,6 +30,7 @@ class PixelStudioApp(tk.Tk):
         self.minsize(650, 400)
         self.active_tool = "pencil"
         self.current_color = BLACK
+        self.selection_clipboard = None
         self._palette_color_target = None
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
@@ -93,6 +94,8 @@ class PixelStudioApp(tk.Tk):
             (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
                            (tr('menu.redo'), lambda: self.history_action('redo')),
                            (tr('menu.settings'), self.show_settings)]),
+            (tr('menu.image'), [(tr('image.resize'), self.show_resize_dialog),
+                                 (tr('image.duplicate'), self.duplicate_document)]),
             (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
                      (None, None),
                      (tr('menu.zoom_in'), lambda: self.viewport.zoom_in()),
@@ -135,6 +138,9 @@ class PixelStudioApp(tk.Tk):
             '<Control-y>': lambda: self.history_action('redo'),
             '<Control-Shift-Z>': lambda: self.history_action('redo'),
             '<Control-d>': lambda: self.viewport.finish(),
+            '<Control-c>': lambda: self.selection_action('copy'),
+            '<Control-x>': lambda: self.selection_action('cut'),
+            '<Control-v>': lambda: self.selection_action('paste'),
             '<Return>': lambda: self.viewport.finish(),
             '<Escape>': lambda: self.viewport.finish(cancel=True),
         }.items():
@@ -185,6 +191,87 @@ class PixelStudioApp(tk.Tk):
         self.file_menu.tk_popup(self.file_menu_button.winfo_rootx(),
                                 self.file_menu_button.winfo_rooty() + self.file_menu_button.winfo_height())
 
+    def show_resize_dialog(self) -> None:
+        document = self.document
+        if document is None:
+            messagebox.showinfo(tr('dialogs.no_image'), tr('messages.no_image'), parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title(tr('image.resize'))
+        dialog.configure(bg=BG)
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.geometry(f'+{self.winfo_rootx() + 100}+{self.winfo_rooty() + 100}')
+        form = ttk.Frame(dialog, padding=18)
+        form.pack(fill='both', expand=True)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text=tr('image.canvas'), style='Section.TLabel').grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 10))
+        width = tk.StringVar(value=str(document.width))
+        height = tk.StringVar(value=str(document.height))
+        ttk.Label(form, text=tr('image.width')).grid(row=1, column=0, sticky='w', padx=(0, 10), pady=4)
+        width_input = ttk.Spinbox(form, from_=1, to=4096, width=9, textvariable=width)
+        width_input.grid(row=1, column=1, sticky='ew', pady=4)
+        ttk.Label(form, text=tr('image.height')).grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
+        ttk.Spinbox(form, from_=1, to=4096, width=9, textvariable=height).grid(row=2, column=1, sticky='ew', pady=4)
+
+        anchor_frame = ttk.Frame(form)
+        anchor_frame.grid(row=0, column=2, rowspan=3, padx=(28, 0), sticky='nsew')
+        ttk.Label(anchor_frame, text=tr('image.anchor'), style='Section.TLabel').grid(
+            row=0, column=0, columnspan=3, sticky='w', pady=(0, 10))
+        anchor = tk.StringVar(value='center:center')
+        anchors = (
+            ('left:top', '↖'), ('center:top', '↑'), ('right:top', '↗'),
+            ('left:center', '←'), ('center:center', '●'), ('right:center', '→'),
+            ('left:bottom', '↙'), ('center:bottom', '↓'), ('right:bottom', '↘'),
+        )
+        for index, (value, label) in enumerate(anchors):
+            row, column = divmod(index, 3)
+            button = ttk.Radiobutton(anchor_frame, text=label, value=value, variable=anchor,
+                                     style='Tool.TRadiobutton')
+            button.grid(row=row + 1, column=column, padx=2, pady=2, ipadx=4, ipady=3)
+            Tooltip(button, tr(f'image.anchors.{value.replace(":", "_")}'))
+
+        def submit():
+            try:
+                new_width, new_height = int(width.get()), int(height.get())
+                if not (1 <= new_width <= 4096 and 1 <= new_height <= 4096 and
+                        new_width * new_height <= 2_000_000):
+                    raise ValueError
+                horizontal, vertical = anchor.get().split(':')
+                self.resize_document(new_width, new_height, (horizontal, vertical))
+            except ValueError:
+                messagebox.showerror(tr('image.resize'), tr('messages.resize_image_invalid'), parent=dialog)
+                return
+            dialog.destroy()
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=3, column=0, columnspan=3, sticky='e', pady=(16, 0))
+        ttk.Button(buttons, text=tr('image.cancel'), command=dialog.destroy).pack(side='right')
+        ttk.Button(buttons, text=tr('image.apply'), style='Accent.TButton', command=submit).pack(
+            side='right', padx=(0, 8))
+        dialog.bind('<Return>', lambda event: submit())
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+        width_input.focus_set()
+
+    def resize_document(self, width: int, height: int, anchor=('center', 'center')) -> None:
+        viewport = self.viewport
+        if viewport.editor is None:
+            return
+        viewport.editor.resize_canvas(width, height, anchor)
+        viewport.refresh()
+
+    def duplicate_document(self) -> None:
+        viewport = self.viewport
+        if viewport.editor is None:
+            return
+        viewport.finish()
+        document = viewport.editor.document
+        duplicate = replace(document, palette=dict(document.palette), metadata=dict(document.metadata),
+                            name=tr('image.duplicate_name', name=document.name), source=None)
+        self._show_document(duplicate)
+
     def _populate_recent_menu(self):
         self.recent_menu.delete(0, 'end')
         if not self.settings.recent_files:
@@ -208,6 +295,9 @@ class PixelStudioApp(tk.Tk):
             79: self.load_file,
             78: self.create_document,
             87: self.close_tab,
+            67: lambda: self.selection_action('copy'),
+            88: lambda: self.selection_action('cut'),
+            86: lambda: self.selection_action('paste'),
         }
         action = actions.get(event.keycode)
         if action:
@@ -694,6 +784,59 @@ class PixelStudioApp(tk.Tk):
                                  tuple('.' * width for _ in range(height)), tr('app.untitled'), None)
         self._show_document(document)
 
+    def _create_document_from_colors(self, colors) -> None:
+        height, width = len(colors), len(colors[0])
+        palette, symbols, rows = {'.': TRANSPARENT}, {TRANSPARENT: '.'}, []
+        for row in colors:
+            output = []
+            for color in row:
+                if color not in symbols:
+                    symbol = chr(33 + len(symbols))
+                    symbols[color] = symbol
+                    palette[symbol] = color
+                output.append(symbols[color])
+            rows.append(''.join(output))
+        self._show_document(PixelDocument(width, height, palette, tuple(rows), tr('app.untitled'), None))
+
+    def selection_action(self, action: str, viewport=None) -> None:
+        viewport = viewport or self.viewport
+        editor = viewport.editor
+        if editor is None:
+            return
+        if action == 'copy' and editor.selection is not None:
+            self.selection_clipboard = editor.selection_colors()
+        elif action == 'cut' and editor.selection is not None:
+            self.selection_clipboard = editor.selection_colors()
+            editor.delete_selection()
+        elif action == 'paste' and self.selection_clipboard is not None:
+            editor.paste_selection(self.selection_clipboard)
+        elif action == 'delete' and editor.selection is not None:
+            editor.delete_selection()
+        elif action == 'delete_outside' and editor.selection is not None:
+            editor.delete_outside_selection()
+        elif action == 'cancel':
+            editor.finish_selection(cancel=True)
+        elif action == 'new_canvas' and editor.selection is not None:
+            self._create_document_from_colors(editor.selection_colors())
+            return
+        viewport.refresh()
+
+    def show_selection_menu(self, viewport, event) -> None:
+        editor = viewport.editor
+        if editor is None or (editor.selection is None and self.selection_clipboard is None):
+            return
+        menu = self._popup_menu()
+        selected = editor.selection is not None
+        for action, label_key in (
+            ('delete', 'selection.delete'), ('copy', 'selection.copy'), ('cut', 'selection.cut'),
+            ('paste', 'selection.paste'), ('delete_outside', 'selection.delete_outside'),
+            ('cancel', 'selection.cancel'), ('new_canvas', 'selection.new_canvas'),
+        ):
+            enabled = selected if action not in ('paste',) else self.selection_clipboard is not None
+            menu.add_command(label=tr(label_key), state='normal' if enabled else 'disabled',
+                             command=lambda action=action: self.selection_action(action, viewport))
+        menu.tk_popup(event.x_root, event.y_root)
+
     def _open_dropped_files(self, paths: list[str]) -> None:
         for path in paths:
             if Path(path).suffix.lower() == ".json":
@@ -743,6 +886,7 @@ class PixelStudioApp(tk.Tk):
         viewport.on_change = lambda: self._editor_changed(viewport)
         viewport.on_color = self.select_color
         viewport.on_palette_pick = self.pick_palette_color
+        viewport.on_selection_menu = lambda event: self.show_selection_menu(viewport, event)
         viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
         self.tabs[str(viewport)] = (document, viewport)
         self.notebook.add(viewport, text=document.source.name if document.source else document.name)

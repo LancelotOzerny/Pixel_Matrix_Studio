@@ -156,28 +156,109 @@ class Editor:
     def preview_move(self, dx, dy):
         if self.selection is None:
             return
-        self.begin()
-        self.document = self._before
         self.move_offset = (dx, dy)
-        if (dx, dy) == (0, 0):
-            return
-        doc = self._before
+
+    def selection_colors(self):
+        if self.selection is None:
+            return None
         x0, y0, x1, y1 = self.selection
+        return tuple(tuple(self.document.palette[self.document.pixels[y][x]] for x in range(x0, x1))
+                     for y in range(y0, y1))
+
+    def _apply_colors(self, origin, colors):
+        doc = self.document
+        rows = [list(row) for row in doc.pixels]
+        palette = dict(doc.palette)
+        symbols = {}
+        for y, row in enumerate(colors):
+            for x, color in enumerate(row):
+                px, py = origin[0] + x, origin[1] + y
+                if 0 <= px < doc.width and 0 <= py < doc.height:
+                    if color not in symbols:
+                        symbols[color] = self._symbol(palette, color)
+                    rows[py][px] = symbols[color]
+        self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
+
+    def delete_selection(self):
+        if self.selection is None:
+            return
+        x0, y0, x1, y1 = self.selection
+        self.begin()
         self._apply(((x, y) for y in range(y0, y1) for x in range(x0, x1)), TRANSPARENT)
-        rows = [list(row) for row in self.document.pixels]
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                nx, ny = x + dx, y + dy
-                if 0 <= nx < doc.width and 0 <= ny < doc.height:
-                    rows[ny][nx] = doc.pixels[y][x]
-        self.document = replace(self.document, pixels=tuple(''.join(row) for row in rows))
+        self.commit()
+
+    def delete_outside_selection(self):
+        if self.selection is None:
+            return
+        x0, y0, x1, y1 = self.selection
+        self.begin()
+        self._apply(((x, y) for y in range(self.document.height) for x in range(self.document.width)
+                     if not (x0 <= x < x1 and y0 <= y < y1)), TRANSPARENT)
+        self.commit()
+
+    def paste_selection(self, colors, origin=None):
+        if not colors or not colors[0]:
+            return
+        width, height = len(colors[0]), len(colors)
+        if origin is None:
+            if self.selection is None:
+                origin = (0, 0)
+            else:
+                origin = (self.selection[0] + 1, self.selection[1] + 1)
+        self.begin()
+        self._apply_colors(origin, colors)
+        self.commit()
+        self.select(origin, (origin[0] + width - 1, origin[1] + height - 1))
+
+    def resize_canvas(self, width, height, anchor=("center", "center")):
+        """Resize the canvas while retaining pixels relative to a 3x3 anchor."""
+        if not (1 <= width <= 4096 and 1 <= height <= 4096 and width * height <= 2_000_000):
+            raise ValueError("Invalid canvas dimensions")
+        document = self.document
+        if (width, height) == (document.width, document.height):
+            return
+        horizontal, vertical = anchor
+        x_offsets = {
+            "left": 0,
+            "center": (width - document.width) // 2,
+            "right": width - document.width,
+        }
+        y_offsets = {
+            "top": 0,
+            "center": (height - document.height) // 2,
+            "bottom": height - document.height,
+        }
+        if horizontal not in x_offsets or vertical not in y_offsets:
+            raise ValueError("Invalid resize anchor")
+
+        self.finish_selection(cancel=True)
+        self.begin()
+        palette = dict(document.palette)
+        transparent = self._symbol(palette, TRANSPARENT)
+        rows = [[transparent] * width for _ in range(height)]
+        offset_x, offset_y = x_offsets[horizontal], y_offsets[vertical]
+        for y, row in enumerate(document.pixels):
+            target_y = y + offset_y
+            if not 0 <= target_y < height:
+                continue
+            for x, symbol in enumerate(row):
+                target_x = x + offset_x
+                if 0 <= target_x < width:
+                    rows[target_y][target_x] = symbol
+        self.document = replace(document, width=width, height=height, palette=palette,
+                                pixels=tuple(''.join(row) for row in rows))
+        self.commit()
 
     def finish_selection(self, cancel=False):
-        if cancel and self._before is not None:
-            self.document = self._before
-            self._before = None
-        else:
+        if not cancel and self.selection is not None and self.move_offset != (0, 0):
+            colors = self.selection_colors()
+            x0, y0, x1, y1 = self.selection
+            self.begin()
+            self._apply(((x, y) for y in range(y0, y1) for x in range(x0, x1)), TRANSPARENT)
+            self._apply_colors((x0 + self.move_offset[0], y0 + self.move_offset[1]), colors)
             self.commit()
+        elif self._before is not None:
+            self._before = None
         self.selection = None
         self.move_offset = (0, 0)
 

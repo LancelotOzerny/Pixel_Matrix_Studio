@@ -142,6 +142,18 @@ class EditorUITests(unittest.TestCase):
             self.assertEqual(self.app._physical_shortcut(event), 'break')
         create_document.assert_called_once()
 
+    def test_resize_and_duplicate_document(self):
+        self.app.resize_document(6, 4, ('right', 'bottom'))
+        self.assertEqual((self.app.document.width, self.app.document.height), (6, 4))
+        self.assertEqual(self.app.document.to_image().getpixel((2, 1)), (255, 0, 0, 255))
+        self.assertIn('*', self.app.notebook.tab(self.app.notebook.select(), 'text'))
+        original = self.app.document
+        self.app.duplicate_document()
+        duplicate = self.app.document
+        self.assertIsNone(duplicate.source)
+        self.assertEqual(duplicate.to_image().tobytes(), original.to_image().tobytes())
+        self.assertNotEqual(duplicate.name, original.name)
+
     def test_settings_open_in_separate_window_and_apply_appearance(self):
         self.app.show_settings()
         self.app.update()
@@ -191,7 +203,7 @@ class EditorUITests(unittest.TestCase):
         self.drag((0, 0), (1, 1))
         self.assertEqual(self.view.editor.selection, (0, 0, 2, 2))
         self.drag((0, 0), (2, 1))
-        self.assertEqual(self.app.document.to_image().getpixel((0, 0)), TRANSPARENT)
+        self.assertEqual(self.app.document.to_image().getpixel((0, 0)), (255, 0, 0, 255))
         self.assertEqual(len(self.view.editor.undo_stack), 0)
         self.key('<Escape>')
         self.app.update()
@@ -208,6 +220,19 @@ class EditorUITests(unittest.TestCase):
         self.key('<Control-d>')
         self.app.update()
         self.assertIsNone(self.view.editor.selection)
+
+    def test_selection_copy_cut_paste_and_new_canvas(self):
+        self.app.select_tool('select')
+        self.drag((0, 0), (1, 0))
+        self.app.selection_action('copy')
+        self.assertEqual(self.app.selection_clipboard[0][0], (255, 0, 0, 255))
+        self.app.selection_action('paste')
+        self.assertIsNotNone(self.view.editor.selection)
+        self.app.selection_action('cut')
+        self.assertEqual(self.view.editor.document.to_image().getpixel((1, 1)), TRANSPARENT)
+        self.app.selection_action('new_canvas')
+        self.assertEqual(self.app.document.width, 2)
+        self.assertEqual(self.app.document.height, 1)
 
     def test_pan_any_tool_zoom_and_coordinate_mapping(self):
         doc = self.app.document
