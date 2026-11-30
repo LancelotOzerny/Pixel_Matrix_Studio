@@ -1,10 +1,12 @@
 """MVP voxel workspace using Tk canvas and cached perspective projection."""
 import math
+import json
 from PIL import Image, ImageDraw, ImageTk
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, colorchooser
 from pathlib import Path
 from .voxel import parse_voxels, surface_faces, export_obj
+from .voxel_edit import edit_cell
 
 EXAMPLE = "{\n  \"mode\": \"voxel\",\n  \"size\": [\n    12,\n    8,\n    4\n  ],\n  \"palette\": {\n    \"0\": null,\n    \"1\": \"#80502d\",\n    \"2\": \"#a66a38\",\n    \"3\": \"#78ad28\",\n    \"4\": \"#a5cf39\",\n    \"5\": \"#e6b66e\",\n    \"6\": \"#888994\"\n  },\n  \"layers\": [\n    {\n      \"z\": 0,\n      \"pixels\": [\n        \"011211261210\",\n        \"012112612110\",\n        \"021126121120\",\n        \"011261211210\",\n        \"012612112160\",\n        \"026121121620\",\n        \"061211216210\",\n        \"012112162110\"\n      ]\n    },\n    {\n      \"z\": 1,\n      \"pixels\": [\n        \"112112612112\",\n        \"121126121121\",\n        \"211261211216\",\n        \"112612112162\",\n        \"126121121621\",\n        \"261211216211\",\n        \"612112162112\",\n        \"121121621121\"\n      ]\n    },\n    {\n      \"z\": 2,\n      \"pixels\": [\n        \"121126121121\",\n        \"211261211216\",\n        \"112612112162\",\n        \"126121121621\",\n        \"261211216211\",\n        \"612112162112\",\n        \"121121621121\",\n        \"211216211211\"\n      ]\n    },\n    {\n      \"z\": 3,\n      \"pixels\": [\n        \"433433433433\",\n        \"334334334334\",\n        \"343343343343\",\n        \"555555555555\",\n        \"555555555555\",\n        \"343343343343\",\n        \"433433433433\",\n        \"334334334334\"\n      ]\n    }\n  ]\n}"
 
@@ -28,6 +30,11 @@ class VoxelWindow(tk.Toplevel):
         self._dragging = False
         self.layer = tk.StringVar(value='Все')
         self.status = tk.StringVar()
+        self.edit_tool = tk.StringVar(value='1')
+        self.edit_z = tk.StringVar(value='0')
+        self.edit_color = '#93bb26'
+        self._edit_doc = None
+        self._stroke_cell = None
         bar = ttk.Frame(self)
         bar.pack(fill='x', padx=8, pady=8)
         for label, action in [('2D',self.close),('Открыть JSON',self.open_json),('Построить',self.build),('Сохранить JSON',self.save),('Экспорт OBJ',self.export)]:
@@ -40,6 +47,25 @@ class VoxelWindow(tk.Toplevel):
         panes.pack(fill='both',expand=True,padx=8)
         left = ttk.Frame(panes)
         panes.add(left,weight=1)
+        tools = ttk.Frame(left)
+        tools.pack(fill='x',pady=4)
+        for label,value in [('Куб','1'),('0.75','0.75'),('0.5','0.5'),('0.25','0.25'),('Удалить','erase'),('Закрасить','paint')]:
+            ttk.Radiobutton(tools,text=label,value=value,variable=self.edit_tool).pack(anchor='w')
+        self.color_button=tk.Button(tools,text='Цвет',bg=self.edit_color,command=self.choose_edit_color)
+        self.color_button.pack(fill='x',pady=3)
+        ttk.Label(tools,text='Слой рисования Z').pack(anchor='w')
+        self.edit_layers=ttk.Combobox(tools,textvariable=self.edit_z,state='readonly',width=6)
+        self.edit_layers.pack(fill='x')
+        self.edit_layers.bind('<<ComboboxSelected>>',lambda e:self.draw_grid())
+        self.grid_canvas=tk.Canvas(left,bg='#20242c',height=220,highlightthickness=0)
+        self.grid_canvas.pack(fill='x',pady=4)
+        self.grid_canvas.bind('<Configure>',lambda e:self.draw_grid())
+        self.grid_canvas.bind('<ButtonPress-1>',self.begin_stroke)
+        self.grid_canvas.bind('<B1-Motion>',self.paint_grid)
+        self.grid_canvas.bind('<ButtonRelease-1>',self.end_stroke)
+        ttk.Label(left,text='JSON').pack(anchor='w')
+        left=ttk.Frame(left)
+        left.pack(fill='both',expand=True)
         self.source = tk.Text(left,wrap='none',undo=True,width=35,bg='#20242c',fg='#eee',insertbackground='white')
         sy=ttk.Scrollbar(left,orient='vertical',command=self.source.yview)
         sx=ttk.Scrollbar(left,orient='horizontal',command=self.source.xview)
@@ -106,11 +132,17 @@ class VoxelWindow(tk.Toplevel):
 
     def build(self):
         try:
-            self.size,self.voxels=parse_voxels(self.source.get('1.0','end-1c'))
+            raw=self.source.get('1.0','end-1c')
+            self.size,self.voxels=parse_voxels(raw)
+            self._edit_doc=json.loads(raw)
         except ValueError as e:
             messagebox.showerror('JSON',str(e),parent=self)
             return False
         self._faces = None
+        self.edit_layers.configure(values=[str(i) for i in range(self.size[2])])
+        if self.edit_z.get() not in self.edit_layers['values']:
+            self.edit_z.set('0')
+        self.draw_grid()
         self.layers.configure(values=['Все']+[str(i) for i in range(self.size[2])])
         if self.layer.get() not in self.layers['values']:
             self.layer.set('Все')
@@ -142,6 +174,81 @@ class VoxelWindow(tk.Toplevel):
                 export_obj(path,self.voxels)
             except OSError as e:
                 messagebox.showerror('OBJ',str(e),parent=self)
+
+    def choose_edit_color(self):
+        _,color=colorchooser.askcolor(color=self.edit_color,parent=self)
+        if color:
+            self.edit_color=color
+            self.color_button.configure(bg=color)
+
+    def draw_grid(self):
+        c=self.grid_canvas
+        c.delete('all')
+        w,d,h=self.size
+        scale=max(1,min((c.winfo_width()-8)/w,(c.winfo_height()-8)/d))
+        ox=(c.winfo_width()-w*scale)/2
+        oy=(c.winfo_height()-d*scale)/2
+        self._grid_layout=(ox,oy,scale)
+        z=int(self.edit_z.get())
+        heights=getattr(self.voxels,'heights',{})
+        for y in range(d):
+            for x in range(w):
+                p=(x,y,z)
+                color=self.voxels.get(p,'#313642')
+                c.create_rectangle(ox+x*scale,oy+y*scale,ox+(x+1)*scale,oy+(y+1)*scale,fill=color,outline='#181c25')
+                if p in heights and scale>=14:
+                    c.create_text(ox+(x+.5)*scale,oy+(y+.5)*scale,text=str(heights[p]/4),fill='white',font=('TkDefaultFont',8))
+
+    def begin_stroke(self,e):
+        # Validate pending manual JSON edits before changing the grid.
+        self._stroke_cell=None
+        self._stroke_changed=False
+        if not self.build():
+            return
+        self._stroke_active=True
+        self.paint_grid(e)
+
+    def paint_grid(self,e):
+        if not getattr(self,'_stroke_active',False):
+            return
+        ox,oy,s=self._grid_layout
+        x,y=math.floor((e.x-ox)/s),math.floor((e.y-oy)/s)
+        z=int(self.edit_z.get())
+        if (x,y,z)==self._stroke_cell:
+            return
+        self._stroke_cell=(x,y,z)
+        try:
+            if not edit_cell(self._edit_doc,x,y,z,self.edit_tool.get(),self.edit_color):
+                return
+        except ValueError as exc:
+            messagebox.showerror('3D',str(exc),parent=self)
+            return
+        self._stroke_changed=True
+        # Update the model immediately; rebuild the expensive mesh once per stroke.
+        p=(x,y,z)
+        if self.edit_tool.get()=='erase':
+            self.voxels.pop(p,None)
+            self.voxels.heights.pop(p,None)
+        else:
+            self.voxels[p]=self.edit_color.lower()
+            if self.edit_tool.get()!='paint':
+                q=int(float(self.edit_tool.get())*4)
+                if q==4:
+                    self.voxels.heights.pop(p,None)
+                else:
+                    self.voxels.heights[p]=q
+        self.draw_grid()
+
+    def end_stroke(self,e):
+        self._stroke_active=False
+        if not getattr(self,'_stroke_changed',False):
+            return
+        self._stroke_changed=False
+        self.source.edit_separator()
+        self.source.delete('1.0','end')
+        self.source.insert('1.0',json.dumps(self._edit_doc,ensure_ascii=False,indent=2))
+        self.source.edit_separator()
+        self.build()
 
     def start_drag(self,e):
         self.last=(e.x,e.y)
