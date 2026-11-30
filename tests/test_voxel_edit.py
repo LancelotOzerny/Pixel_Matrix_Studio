@@ -57,3 +57,27 @@ class DynamicModelTests(unittest.TestCase):
         size,v=apply_model_tool(v,(0,0,0),(1,0,0),'erase','#ffffff')
         self.assertEqual(size,(1,1,1))
         self.assertEqual(v[(0,0,0)],'#ffffff')
+
+
+class TemplateTests(unittest.TestCase):
+    def test_template_preserves_height_and_color(self):
+        from pixel_studio.voxel import VoxelMap
+        from pixel_studio.voxel_edit import make_template,stamp_template
+        v=VoxelMap()
+        v[(0,0,0)]='#ffffff'
+        v[(1,0,0)]='#112233'
+        v.heights[(1,0,0)]=2
+        template=make_template(v,{(0,0,0),(1,0,0)})
+        size,result,shift=stamp_template(v,(0,0,0),(0,0,1),template)
+        self.assertEqual(size,(2,1,2))
+        self.assertEqual(result[(1,0,1)],'#112233')
+        self.assertEqual(result.heights[(1,0,1)],2)
+        self.assertEqual(shift,(0,0,0))
+    def test_growth_reports_translation(self):
+        from pixel_studio.voxel import VoxelMap
+        from pixel_studio.voxel_edit import apply_model_tool
+        v=VoxelMap()
+        v[(0,0,0)]='#ffffff'
+        size,result,shift=apply_model_tool(v,(0,0,0),(-1,0,0),'1','#112233',with_shift=True)
+        self.assertEqual(shift,(-1,0,0))
+        self.assertEqual(result[(1,0,0)],'#ffffff')

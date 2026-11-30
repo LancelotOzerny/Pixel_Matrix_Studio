@@ -105,7 +105,7 @@ def normalize_model(voxels):
             result.heights[q]=voxels.heights[p]
     return size,result
 
-def apply_model_tool(voxels, cell, normal, tool, color):
+def apply_model_tool(voxels, cell, normal, tool, color, with_shift=False):
     """Edit a copy. Top placement fills a partial cell before carrying upward."""
     from .voxel import VoxelMap
     result=VoxelMap()
@@ -146,7 +146,7 @@ def apply_model_tool(voxels, cell, normal, tool, color):
             result[p]=color.lower()
             if remaining!=4:
                 result.heights[p]=remaining
-    return normalize_model(result)
+    return normalize_with_shift(result) if with_shift else normalize_model(result)
 
 def model_json(size, voxels):
     """Serialize compact bounds with palette symbols shared by color and height."""
@@ -175,3 +175,43 @@ def model_json(size, voxels):
     return json.dumps({'mode':'voxel','size':list(size),'palette':palette,'heights':heights,
                        'layers':[{'z':z,'pixels':[''.join(row) for row in rows]}
                                  for z,rows in sorted(layers.items())]},ensure_ascii=False,indent=2)
+
+
+def normalize_with_shift(voxels):
+    lo=tuple(min(p[i] for p in voxels) for i in range(3))
+    size,result=normalize_model(voxels)
+    return size,result,lo
+
+def make_template(voxels, cells):
+    from .voxel import VoxelMap
+    selection=VoxelMap()
+    for p in cells:
+        if p in voxels:
+            selection[p]=voxels[p]
+            if p in voxels.heights:
+                selection.heights[p]=voxels.heights[p]
+    if not selection:
+        raise ValueError('Empty selection')
+    size,selection=normalize_model(selection)
+    return json.loads(model_json(size,selection))
+
+def stamp_template(voxels, cell, normal, template):
+    from .voxel import VoxelMap, parse_voxels
+    size,stamp=parse_voxels(json.dumps(template))
+    axis=next(i for i,v in enumerate(normal) if v)
+    anchor=list(cell)
+    anchor[axis]+=1 if normal[axis]>0 else -size[axis]
+    for i in range(3):
+        if i!=axis:
+            anchor[i]-=(size[i]-1)//2
+    translated={tuple(p[i]+anchor[i] for i in range(3)):p for p in stamp}
+    if any(p in voxels for p in translated):
+        raise ValueError('Template overlaps existing voxels')
+    result=VoxelMap()
+    result.update(voxels)
+    result.heights=dict(voxels.heights)
+    for p,q in translated.items():
+        result[p]=stamp[q]
+        if q in stamp.heights:
+            result.heights[p]=stamp.heights[q]
+    return normalize_with_shift(result)
