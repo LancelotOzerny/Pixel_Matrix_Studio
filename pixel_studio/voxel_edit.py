@@ -195,23 +195,37 @@ def make_template(voxels, cells):
     size,selection=normalize_model(selection)
     return json.loads(model_json(size,selection))
 
-def stamp_template(voxels, cell, normal, template):
-    from .voxel import VoxelMap, parse_voxels
-    size,stamp=parse_voxels(json.dumps(template))
+def template_placement(cell, normal, size, stamp):
+    from .voxel import VoxelMap
     axis=next(i for i,v in enumerate(normal) if v)
     anchor=list(cell)
     anchor[axis]+=1 if normal[axis]>0 else -size[axis]
     for i in range(3):
         if i!=axis:
             anchor[i]-=(size[i]-1)//2
-    translated={tuple(p[i]+anchor[i] for i in range(3)):p for p in stamp}
-    if any(p in voxels for p in translated):
+    translated=VoxelMap()
+    for p,color in stamp.items():
+        q=tuple(p[i]+anchor[i] for i in range(3))
+        translated[q]=color
+        if p in stamp.heights:
+            translated.heights[q]=stamp.heights[p]
+    return translated
+
+def placement_valid(voxels, translated):
+    if not translated or any(p in voxels for p in translated):
+        return False
+    size=tuple(max(max(p[i] for p in voxels),max(p[i] for p in translated))-min(min(p[i] for p in voxels),min(p[i] for p in translated))+1 for i in range(3))
+    return max(size)<=128 and size[0]*size[1]*size[2]<=262144
+
+def stamp_template(voxels, cell, normal, template):
+    from .voxel import VoxelMap, parse_voxels
+    size,stamp=parse_voxels(json.dumps(template))
+    translated=template_placement(cell,normal,size,stamp)
+    if not placement_valid(voxels,translated):
         raise ValueError('Template overlaps existing voxels')
     result=VoxelMap()
     result.update(voxels)
     result.heights=dict(voxels.heights)
-    for p,q in translated.items():
-        result[p]=stamp[q]
-        if q in stamp.heights:
-            result.heights[p]=stamp.heights[q]
+    result.update(translated)
+    result.heights.update(translated.heights)
     return normalize_with_shift(result)

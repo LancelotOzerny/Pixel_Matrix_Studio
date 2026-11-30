@@ -81,3 +81,20 @@ class TemplateTests(unittest.TestCase):
         size,result,shift=apply_model_tool(v,(0,0,0),(-1,0,0),'1','#112233',with_shift=True)
         self.assertEqual(shift,(-1,0,0))
         self.assertEqual(result[(1,0,0)],'#ffffff')
+
+
+class PreviewTests(unittest.TestCase):
+    def test_preview_matches_stamp(self):
+        from pixel_studio.voxel import VoxelMap,parse_voxels
+        from pixel_studio.voxel_edit import make_template,template_placement,placement_valid,stamp_template
+        v=VoxelMap()
+        v[(0,0,0)]='#ffffff'
+        v.heights[(0,0,0)]=2
+        template=make_template(v,v)
+        size,stamp=parse_voxels(json.dumps(template))
+        preview=template_placement((0,0,0),(0,0,1),size,stamp)
+        self.assertTrue(placement_valid(v,preview))
+        _,result,shift=stamp_template(v,(0,0,0),(0,0,1),template)
+        self.assertEqual(result[(0,0,1)],preview[(0,0,1)])
+        self.assertEqual(result.heights[(0,0,1)],preview.heights[(0,0,1)])
+        self.assertFalse(placement_valid(result,preview))

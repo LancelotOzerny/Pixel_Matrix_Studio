@@ -8,9 +8,11 @@ from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
 from pathlib import Path
 from dataclasses import replace
 from .voxel import parse_voxels, surface_faces, export_obj
-from .voxel_edit import pick_voxel, apply_model_tool, normalize_model, model_json, make_template, stamp_template
+from .voxel_edit import pick_voxel, apply_model_tool, normalize_model, model_json, make_template, stamp_template, template_placement, placement_valid
 from .theme import PANEL, RAISED, ACCENT, TEXT, BORDER
 from .palette import Tooltip
+
+TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from .tool_panel import ToolIconButton
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
@@ -56,6 +58,10 @@ class VoxelWindow(tk.Toplevel):
         self.library_path=parent.settings_store.path.with_name('voxel_library.json')
         self.library=self.load_library()
         self.active_template=None
+        self.template_voxels=None
+        self._hover_key=None
+        self._ghost_cache=None
+        self._scene_cache=None
         self._right_moved=False
         bar = ttk.Frame(self)
         bar.pack(fill='x', padx=8, pady=8)
@@ -95,17 +101,20 @@ class VoxelWindow(tk.Toplevel):
             button=ToolIconButton(tools,assets/(icon+'.png'),action)
             button.pack(pady=3)
             self.tool_buttons[value]=button
-            Tooltip(button,label)
+            Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
         self.height_label=ttk.Label(tools,text='1')
         self.height_label.pack()
         self.color_button=tk.Label(tools,bg=self.edit_color,width=4,height=1)
         self.color_button.pack(pady=3)
         self.pencil_menu=tk.Menu(tools,tearoff=False)
-        for height in ('1','0.75','0.5','0.25'):
-            self.pencil_menu.add_command(label=height,command=lambda h=height:self.choose_height(h))
-        ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit')).pack(pady=1)
+        for index,height in enumerate(('1','0.75','0.5','0.25'),1):
+            self.pencil_menu.add_command(label=height,accelerator=str(index),command=lambda h=height:self.choose_height(h))
+        orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
+        orbit.pack(pady=1)
+        Tooltip(orbit,'Вращение (R)')
         self.template_button=ttk.Button(tools,text='Шаблоны ▾',command=self.show_templates)
         self.template_button.pack(pady=4)
+        Tooltip(self.template_button,'Шаблоны (T)')
         ttk.Button(tools,text='⌂',width=3,command=self.reset_view).pack(pady=1)
         self.select_edit_tool('1')
         self.canvas = tk.Canvas(viewport,bg='#181c25',highlightthickness=0)
@@ -121,6 +130,7 @@ class VoxelWindow(tk.Toplevel):
         ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
         self.canvas.bind('<Configure>',lambda e:self.schedule_draw())
         self.canvas.bind('<ButtonPress-1>',self.left_press)
+        self.canvas.bind('<Enter>',lambda e:self.canvas.focus_set())
         self.canvas.bind('<Motion>',self.pointer_motion)
         self.canvas.bind('<Leave>',lambda e:self.clear_pointer())
         self.canvas.bind('<B1-Motion>',self.left_motion)
@@ -135,6 +145,12 @@ class VoxelWindow(tk.Toplevel):
         self.protocol('WM_DELETE_WINDOW',self.close)
         for key,action in [('<Control-o>',self.open_json),('<Control-n>',self.new),('<Control-w>',self.new),('<Control-s>',self.save),('<Control-c>',self.copy_voxel),('<Control-v>',self.paste_voxel),('<Control-Shift-S>',lambda:self.save(True))]:
             self.bind(key,lambda e,a=action:(a(),'break')[1])
+        for tool,key in TOOL_KEYS.items():
+            for char in (key.lower(),key.upper()):
+                self.bind('<KeyPress-'+char+'>',lambda e,t=tool:self.tool_shortcut(e,t))
+        for index,height in enumerate(('1','0.75','0.5','0.25'),1):
+            self.bind('<KeyPress-'+str(index)+'>',lambda e,h=height:self.height_shortcut(e,h))
+        self.bind('<Escape>',self.cancel_preview)
         self.set_text(EXAMPLE)
         parent.withdraw()
 
@@ -209,6 +225,9 @@ class VoxelWindow(tk.Toplevel):
     def invalidate_model(self):
         self._faces=None
         self._render_camera=None
+        self._scene_cache=None
+        self._ghost_cache=None
+        self._hover_key=None
         self.layers.configure(values=['Все']+[str(i) for i in range(self.size[2])])
         if self.layer.get() not in self.layers['values']:
             self.layer.set('Все')
@@ -297,17 +316,50 @@ class VoxelWindow(tk.Toplevel):
 
     def select_edit_tool(self,value):
         self.edit_tool.set(value)
+        self._hover_key=None
+        self.schedule_draw()
         if value!='template':
             self.template_button.configure(text='Шаблоны ▾')
         active='pencil' if value in ('1','0.75','0.5','0.25') else value
         for key,button in self.tool_buttons.items():
             button.set_active(key==active)
 
+    def tool_shortcut(self,e,tool):
+        if e.state & 0x000c or isinstance(e.widget,(tk.Entry,ttk.Entry,tk.Text,ttk.Combobox)):
+            return
+        if tool=='template':
+            if self.active_template is not None:
+                self.select_edit_tool('template')
+            else:
+                self.show_templates()
+        else:
+            self.select_edit_tool(self.pencil_height if tool=='pencil' else tool)
+        return 'break'
+
+    def height_shortcut(self,e,height):
+        if e.state & 0x000c or isinstance(e.widget,(tk.Entry,ttk.Entry,tk.Text,ttk.Combobox)):
+            return
+        self.choose_height(height)
+        return 'break'
+
+    def cancel_preview(self,e=None):
+        self.clear_selection()
+        self.select_edit_tool(self.pencil_height)
+        return 'break'
+
     def pointer_motion(self,e):
         self.pointer=(e.x,e.y)
+        if self._dragging:
+            return
+        hit=self.hit_at(e.x,e.y)
+        if hit!=self._hover_key:
+            self._hover_key=hit
+            self.schedule_draw()
 
     def clear_pointer(self):
         self.pointer=None
+        self._hover_key=None
+        self.schedule_draw()
 
     def hit_at(self,x,y):
         if self._dragging or self._render_camera is None:
@@ -518,7 +570,13 @@ class VoxelWindow(tk.Toplevel):
         menu.tk_popup(self.template_button.winfo_rootx()+self.template_button.winfo_width(),self.template_button.winfo_rooty())
 
     def choose_template(self,template,name):
+        try:
+            self.template_voxels=parse_voxels(json.dumps(template))
+        except ValueError as exc:
+            messagebox.showerror('Шаблон',str(exc),parent=self)
+            return
         self.active_template=template
+        self._ghost_cache=None
         self.select_edit_tool('template')
         self.template_button.configure(text=name+' ▾')
 
@@ -611,7 +669,9 @@ class VoxelWindow(tk.Toplevel):
         self._render_camera=(camera,(a,-b,0),(s*b,s*a,-t),(vx,vy,vz),focal,cw,ch,self.layer.get(),self.pan_x,self.pan_y)
         quality=0.65 if self._dragging else 1.0
         iw,ih=max(1,int(cw*quality)),max(1,int(ch*quality))
-        image=Image.new('RGB',(iw,ih),'#181c25')
+        scene_key=(id(faces),cw,ch,self.angle,self.elevation,self.zoom,self.target,self.camera_distance,self.pan_x,self.pan_y,quality,self.grid_enabled.get(),self.grid_step.get(),self.grid_plane.get(),self.grid_color)
+        cached=self._scene_cache is not None and self._scene_cache[0]==scene_key
+        image=self._scene_cache[1].copy() if cached else Image.new('RGB',(iw,ih),'#181c25')
         painter=ImageDraw.Draw(image)
         projected={}
         def project(p):
@@ -622,18 +682,20 @@ class VoxelWindow(tk.Toplevel):
                 projected[p]=((cw/2+self.pan_x+k*(a*x-b*y))*quality,
                               (ch/2+self.pan_y+k*(s*(b*x+a*y)-t*z))*quality)
             return projected[p]
-        if self.grid_enabled.get():
-            self.draw_grid(painter,project,center_offset,(vx,vy,vz),camera)
-        visible=[]
-        for axis,sign,pts,center,fill in faces:
-            if sign*(camera[axis]-center[axis])<=0:
-                continue
-            if any(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))>=-0.01 for p in pts):
-                continue
-            depth=center[0]*vx+center[1]*vy+center[2]*vz
-            visible.append((depth,pts,fill))
-        for _,pts,fill in sorted(visible,key=lambda f:f[0]):
-            painter.polygon([project(p) for p in pts],fill=fill)
+        if not cached:
+            if self.grid_enabled.get():
+                self.draw_grid(painter,project,center_offset,(vx,vy,vz),camera)
+            visible=[]
+            for axis,sign,pts,center,fill in faces:
+                if sign*(camera[axis]-center[axis])<=0:
+                    continue
+                if any(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))>=-0.01 for p in pts):
+                    continue
+                depth=center[0]*vx+center[1]*vy+center[2]*vz
+                visible.append((depth,pts,fill))
+            for _,pts,fill in sorted(visible,key=lambda f:f[0]):
+                painter.polygon([project(p) for p in pts],fill=fill)
+            self._scene_cache=(scene_key,image.copy())
         for selected in self.selection:
             if selected not in self.voxels or (self.layer.get()!='Все' and selected[2]!=int(self.layer.get())):
                 continue
@@ -646,6 +708,58 @@ class VoxelWindow(tk.Toplevel):
                     j=i^bit
                     if i<j:
                         painter.line([project(vertices[i]),project(vertices[j])],fill='#ffe16b',width=2)
+        hit=None if self._dragging else self.keyboard_hit()
+        self._hover_key=hit
+        tool=self.edit_tool.get()
+        hint=''
+        if hit and tool not in ('pan','orbit'):
+            cell,normal=hit
+            if tool=='template' and self.template_voxels is not None:
+                cache_key=(id(self.voxels),id(self.template_voxels),hit)
+                if self._ghost_cache is None or self._ghost_cache[0]!=cache_key:
+                    size,stamp=self.template_voxels
+                    ghost=template_placement(cell,normal,size,stamp)
+                    valid=placement_valid(self.voxels,ghost)
+                    self._ghost_cache=(cache_key,valid,list(surface_faces(ghost)))
+                _,valid,ghost_faces=self._ghost_cache
+                overlay=image.copy()
+                brush=ImageDraw.Draw(overlay)
+                items=[]
+                for n,pts,color in ghost_faces:
+                    points=tuple(tuple(p[i]-self.size[i]/2 for i in range(3)) for p in pts)
+                    center=tuple(sum(p[i] for p in points)/4 for i in range(3))
+                    if sum(n[i]*(camera[i]-center[i]) for i in range(3))<=0:
+                        continue
+                    if any(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))>=-0.01 for p in points):
+                        continue
+                    shade=0.98 if n[2] else 0.78 if n[0] else 0.60
+                    fill=tuple(int(int(color[i:i+2],16)*shade) for i in (1,3,5)) if valid else (225,72,72)
+                    items.append((sum(center[i]*(vx,vy,vz)[i] for i in range(3)),points,fill))
+                for _,points,fill in sorted(items,key=lambda f:f[0]):
+                    brush.polygon([project(p) for p in points],fill=fill)
+                image=Image.blend(image,overlay,0.48)
+                hint=' | Шаблон: '+('ЛКМ — установить' if valid else 'пересечение или превышение размера')
+            else:
+                axis=next(i for i,v in enumerate(normal) if v)
+                height=self.voxels.heights.get(cell,4)/4
+                lo=list(cell)
+                hi=[cell[0]+1,cell[1]+1,cell[2]+height]
+                fixed=hi[axis] if normal[axis]>0 else lo[axis]
+                axes=[i for i in range(3) if i!=axis]
+                points=[]
+                for a0,b0 in ((0,0),(1,0),(1,1),(0,1)):
+                    p=list(lo)
+                    p[axis]=fixed
+                    p[axes[0]]=hi[axes[0]] if a0 else lo[axes[0]]
+                    p[axes[1]]=hi[axes[1]] if b0 else lo[axes[1]]
+                    points.append(tuple(p[i]-self.size[i]/2 for i in range(3)))
+                if all(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))< -0.01 for p in points):
+                    overlay=image.copy()
+                    brush=ImageDraw.Draw(overlay)
+                    poly=[project(p) for p in points]
+                    brush.polygon(poly,fill='#ffffff')
+                    brush.line(poly+[poly[0]],fill='#ffffff',width=1)
+                    image=Image.blend(image,overlay,0.17)
         if quality!=1:
             image=image.resize((cw,ch),Image.Resampling.NEAREST)
         self._image=ImageTk.PhotoImage(image,master=self.canvas)
@@ -653,4 +767,4 @@ class VoxelWindow(tk.Toplevel):
             self._image_item=self.canvas.create_image(0,0,anchor='nw',image=self._image)
         else:
             self.canvas.itemconfigure(self._image_item,image=self._image)
-        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | ЛКМ: инструмент | ПКМ: вращение | Колесо: масштаб')
+        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | ЛКМ: инструмент | ПКМ: вращение | Колесо: масштаб'+hint)
