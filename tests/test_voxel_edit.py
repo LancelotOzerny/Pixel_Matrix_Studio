@@ -31,3 +31,29 @@ class PickTests(unittest.TestCase):
         vox.heights[(1,0,0)]=1
         self.assertEqual(pick_voxel(vox,(3,.5,.8),(-1,0,0),(2,1,1)),((0,0,0),(1,0,0)))
         self.assertEqual(pick_voxel(vox,(1.5,.5,3),(0,0,-1),(2,1,1)),((1,0,0),(0,0,1)))
+
+
+class DynamicModelTests(unittest.TestCase):
+    def test_stack_and_carry(self):
+        from pixel_studio.voxel_edit import apply_model_tool, model_json
+        _,v=parse_voxels('{"size":[1,1,1],"palette":{"a":"#ffffff"},"heights":{"a":0.25},"layers":[{"z":0,"pixels":["a"]}]}')
+        for expected in (2,3):
+            size,v=apply_model_tool(v,(0,0,0),(0,0,1),'0.25','#ffffff')
+            self.assertEqual(v.heights[(0,0,0)],expected)
+        size,v=apply_model_tool(v,(0,0,0),(0,0,1),'0.5','#aaaaaa')
+        self.assertEqual(size,(1,1,2))
+        self.assertNotIn((0,0,0),v.heights)
+        self.assertEqual(v.heights[(0,0,1)],1)
+        self.assertEqual(parse_voxels(model_json(size,v))[1].heights,v.heights)
+    def test_negative_growth_and_last(self):
+        from pixel_studio.voxel_edit import apply_model_tool
+        from pixel_studio.voxel import VoxelMap
+        v=VoxelMap()
+        v[(0,0,0)]='#ffffff'
+        self.assertIsNone(apply_model_tool(v,(0,0,0),(1,0,0),'erase','#ffffff'))
+        size,v=apply_model_tool(v,(0,0,0),(-1,0,0),'1','#aaaaaa')
+        self.assertEqual(size,(2,1,1))
+        self.assertEqual(v[(0,0,0)],'#aaaaaa')
+        size,v=apply_model_tool(v,(0,0,0),(1,0,0),'erase','#ffffff')
+        self.assertEqual(size,(1,1,1))
+        self.assertEqual(v[(0,0,0)],'#ffffff')

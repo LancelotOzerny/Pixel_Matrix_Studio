@@ -85,3 +85,93 @@ def pick_voxel(voxels, origin, direction, size):
                 return p,box[2]
         t=next_t+1e-8
     return None
+
+
+def normalize_model(voxels):
+    """Return tight, zero-based bounds and a translated voxel map."""
+    from .voxel import VoxelMap
+    result=VoxelMap()
+    if not voxels:
+        return (1,1,1),result
+    lo=tuple(min(p[i] for p in voxels) for i in range(3))
+    hi=tuple(max(p[i] for p in voxels) for i in range(3))
+    size=tuple(hi[i]-lo[i]+1 for i in range(3))
+    if max(size)>128 or size[0]*size[1]*size[2]>262144:
+        raise ValueError('Model exceeds JSON safety limits (128 per axis, 262144 cells)')
+    for p,c in voxels.items():
+        q=tuple(p[i]-lo[i] for i in range(3))
+        result[q]=c
+        if p in voxels.heights:
+            result.heights[q]=voxels.heights[p]
+    return size,result
+
+def apply_model_tool(voxels, cell, normal, tool, color):
+    """Edit a copy. Top placement fills a partial cell before carrying upward."""
+    from .voxel import VoxelMap
+    result=VoxelMap()
+    result.update(voxels)
+    result.heights=dict(voxels.heights)
+    if cell not in result:
+        return None
+    if tool=='erase':
+        if len(result)==1:
+            return None
+        del result[cell]
+        result.heights.pop(cell,None)
+    elif tool=='paint':
+        result[cell]=color.lower()
+    else:
+        remaining=int(float(tool)*4)
+        if normal==(0,0,1):
+            p=cell
+            while remaining:
+                old=result.heights.get(p,4) if p in result else 0
+                if old==4:
+                    p=(p[0],p[1],p[2]+1)
+                    continue
+                take=min(4-old,remaining)
+                if p not in result:
+                    result[p]=color.lower()
+                height=old+take
+                if height==4:
+                    result.heights.pop(p,None)
+                else:
+                    result.heights[p]=height
+                remaining-=take
+                p=(p[0],p[1],p[2]+1)
+        else:
+            p=tuple(cell[i]+normal[i] for i in range(3))
+            if p in result:
+                return None
+            result[p]=color.lower()
+            if remaining!=4:
+                result.heights[p]=remaining
+    return normalize_model(result)
+
+def model_json(size, voxels):
+    """Serialize compact bounds with palette symbols shared by color and height."""
+    from itertools import chain
+    symbols=iter(chain('123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                       (chr(i) for i in range(0x100,0xd800))))
+    palette={'0':None}
+    heights={}
+    keys={}
+    w,d,h=size
+    layers={}
+    for (x,y,z),color in sorted(voxels.items()):
+        q=voxels.heights.get((x,y,z),4)
+        pair=(color,q)
+        if pair not in keys:
+            key=next(symbols,None)
+            if key is None:
+                raise ValueError('Palette is full')
+            keys[pair]=key
+            palette[key]=color
+            if q!=4:
+                heights[key]=q/4
+        if z not in layers:
+            layers[z]=[['0']*w for _ in range(d)]
+        layers[z][y][x]=keys[pair]
+    return json.dumps({'mode':'voxel','size':list(size),'palette':palette,'heights':heights,
+                       'layers':[{'z':z,'pixels':[''.join(row) for row in rows]}
+                                 for z,rows in sorted(layers.items())]},ensure_ascii=False,indent=2)
