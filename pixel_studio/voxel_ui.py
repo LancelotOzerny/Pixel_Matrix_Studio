@@ -50,7 +50,7 @@ class VoxelWindow(tk.Toplevel):
         self.canvas = tk.Canvas(panes,bg='#181c25',highlightthickness=0)
         panes.add(self.canvas,weight=3)
         ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
-        self.canvas.bind('<Configure>',lambda e:self.draw())
+        self.canvas.bind('<Configure>',lambda e:self.schedule_draw())
         self.canvas.bind('<ButtonPress-1>',self.start_drag)
         self.canvas.bind('<B1-Motion>',self.drag)
         self.canvas.bind('<ButtonRelease-1>',self.end_drag)
@@ -172,7 +172,7 @@ class VoxelWindow(tk.Toplevel):
         if self._faces is not None and self._face_layer==layer:
             return self._faces
         w,d,h=self.size
-        vox=self.voxels if layer=='Все' else {p:c for p,c in self.voxels.items() if p[2]==int(layer)}
+        vox=self.voxels if layer=='Все' else self.voxels.layer(int(layer))
         # Merge adjacent coplanar faces of the same color into rectangles.
         planes={}
         for normal,pts,color in surface_faces(vox):
@@ -180,10 +180,15 @@ class VoxelWindow(tk.Toplevel):
             u,v=[i for i in range(3) if i!=axis]
             plane=pts[0][axis]
             key=(axis,normal[axis],plane,color)
-            planes.setdefault(key,set()).add((min(p[u] for p in pts),min(p[v] for p in pts)))
+            # Integer quarter-grid for vertical spans; horizontal axes stay unit-sized.
+            su,sv=4 if u==2 else 1,4 if v==2 else 1
+            lo_u,hi_u=int(min(p[u] for p in pts)*su),int(max(p[u] for p in pts)*su)
+            lo_v,hi_v=int(min(p[v] for p in pts)*sv),int(max(p[v] for p in pts)*sv)
+            planes.setdefault(key,set()).update((i,j) for i in range(lo_u,hi_u) for j in range(lo_v,hi_v))
         faces=[]
         for (axis,sign,plane,color), cells in planes.items():
             u,v=[i for i in range(3) if i!=axis]
+            su,sv=4 if u==2 else 1,4 if v==2 else 1
             shade=0.98 if axis==2 else 0.78 if axis==0 else 0.60
             fill=tuple(int(int(color[i:i+2],16)*shade) for i in (1,3,5))
             while cells:
@@ -200,7 +205,7 @@ class VoxelWindow(tk.Toplevel):
                 corners=[]
                 for x,y in ((a,b),(a+width,b),(a+width,b+height),(a,b+height)):
                     p=[0,0,0]
-                    p[axis],p[u],p[v]=plane,x,y
+                    p[axis],p[u],p[v]=plane,x/su,y/sv
                     corners.append((p[0]-w/2,p[1]-d/2,p[2]-h/2))
                 center=tuple(sum(p[i] for p in corners)/4 for i in range(3))
                 faces.append((axis,sign,tuple(corners),center,fill))

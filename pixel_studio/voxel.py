@@ -12,6 +12,18 @@ DIRECTIONS = (
     ((0,0,1), ((0,0,1),(1,0,1),(1,1,1),(0,1,1))),
 )
 
+class VoxelMap(dict):
+    """Color mapping with optional quarter-height metadata per logical cell."""
+    def __init__(self):
+        super().__init__()
+        self.heights = {}
+
+    def layer(self, z):
+        result = VoxelMap()
+        result.update((p,c) for p,c in self.items() if p[2] == z)
+        result.heights = {p:h for p,h in self.heights.items() if p[2] == z}
+        return result
+
 def parse_voxels(raw):
     obj = json.loads(raw)
     if not isinstance(obj, dict) or obj.get('mode', 'voxel') != 'voxel':
@@ -25,10 +37,16 @@ def parse_voxels(raw):
     palette = obj.get('palette')
     if not isinstance(palette, dict) or any(not isinstance(k,str) or len(k)!=1 or (v is not None and (not isinstance(v,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',v))) for k,v in palette.items()):
         raise ValueError('palette: single-character keys and #RRGGBB or null')
+    heights = obj.get('heights', {})
+    if not isinstance(heights, dict):
+        raise ValueError('heights must be an object')
+    for key, height in heights.items():
+        if key not in palette or palette[key] is None or type(height) not in (int, float) or height not in (0.25, 0.5, 0.75, 1):
+            raise ValueError('heights: colored palette keys and 0.25, 0.5, 0.75 or 1')
     layers = obj.get('layers')
     if not isinstance(layers,list):
         raise ValueError('layers must be an array')
-    voxels, seen = {}, set()
+    voxels, seen = VoxelMap(), set()
     for layer in layers:
         if not isinstance(layer,dict):
             raise ValueError('Invalid layer')
@@ -45,13 +63,31 @@ def parse_voxels(raw):
                     raise ValueError(f'Unknown palette key: {key}')
                 if palette[key] is not None:
                     voxels[x,y,z] = palette[key].lower()
+                    if heights.get(key, 1) != 1:
+                        voxels.heights[x,y,z] = int(heights[key]*4)
     return tuple(size), voxels
 
 def surface_faces(voxels):
+    heights = getattr(voxels, 'heights', {})
     for (x,y,z), color in voxels.items():
+        height = heights.get((x,y,z), 4)
         for (dx,dy,dz), corners in DIRECTIONS:
-            if (x+dx,y+dy,z+dz) not in voxels:
-                yield (dx,dy,dz), tuple((x+a,y+b,z+c) for a,b,c in corners), color
+            neighbor = (x+dx,y+dy,z+dz)
+            occupied = neighbor in voxels
+            other = heights.get(neighbor, 4) if occupied else 0
+            if dz == -1:
+                if occupied and other == 4:
+                    continue
+                low = high = 0
+            elif dz == 1:
+                if height == 4 and occupied:
+                    continue
+                low = high = height
+            else:
+                low, high = other, height
+                if low >= high:
+                    continue
+            yield (dx,dy,dz), tuple((x+a,y+b,z+(high if c else low)/4) for a,b,c in corners), color
 
 def export_obj(path, voxels):
     path = Path(path)

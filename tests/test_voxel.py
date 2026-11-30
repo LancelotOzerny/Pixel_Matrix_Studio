@@ -23,3 +23,28 @@ class VoxelTests(unittest.TestCase):
             export_obj(p,vox)
             self.assertEqual(sum(l.startswith('f ') for l in p.read_text().splitlines()),10)
             self.assertTrue(p.with_suffix('.mtl').exists())
+
+    def test_partial_heights(self):
+        doc=self.sample()
+        doc['palette']['2']='#aabbcc'
+        doc['heights']={'2':0.25}
+        doc['layers'][0]['pixels']=['12']
+        _,vox=parse_voxels(json.dumps(doc))
+        faces=list(surface_faces(vox))
+        self.assertTrue(any(n==(1,0,0) and min(p[2] for p in pts)==0.25 and max(p[2] for p in pts)==1 for n,pts,c in faces))
+        self.assertTrue(any(n==(0,0,1) and all(p[2]==0.25 for p in pts) for n,pts,c in faces))
+        self.assertEqual(vox.layer(0).heights,vox.heights)
+
+    def test_partial_below_full(self):
+        doc=self.sample()
+        doc['size']=[1,1,2]
+        doc['heights']={'1':0.75}
+        doc['layers']=[{'z':0,'pixels':['1']},{'z':1,'pixels':['1']}]
+        _,vox=parse_voxels(json.dumps(doc))
+        self.assertEqual(len(list(surface_faces(vox))),12)
+
+    def test_invalid_height(self):
+        doc=self.sample()
+        doc['heights']={'1':0.3}
+        with self.assertRaises(ValueError):
+            parse_voxels(json.dumps(doc))
