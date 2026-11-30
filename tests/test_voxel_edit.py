@@ -16,3 +16,18 @@ class VoxelEditTests(unittest.TestCase):
     def test_empty_paint(self):
         doc={'size':[1,1,1],'palette':{'0':None},'layers':[]}
         self.assertFalse(edit_cell(doc,0,0,0,'paint','#112233'))
+
+
+class PickTests(unittest.TestCase):
+    def test_nearest_and_face(self):
+        from pixel_studio.voxel_edit import pick_voxel
+        vox={(0,0,0):'#ffffff',(1,0,0):'#ffffff'}
+        self.assertEqual(pick_voxel(vox,(3,.5,.5),(-1,0,0),(2,1,1)),((1,0,0),(1,0,0)))
+    def test_partial_pass_through(self):
+        from pixel_studio.voxel_edit import pick_voxel
+        from pixel_studio.voxel import VoxelMap
+        vox=VoxelMap()
+        vox.update({(0,0,0):'#ffffff',(1,0,0):'#ffffff'})
+        vox.heights[(1,0,0)]=1
+        self.assertEqual(pick_voxel(vox,(3,.5,.8),(-1,0,0),(2,1,1)),((0,0,0),(1,0,0)))
+        self.assertEqual(pick_voxel(vox,(1.5,.5,3),(0,0,-1),(2,1,1)),((1,0,0),(0,0,1)))

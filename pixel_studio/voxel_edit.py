@@ -40,3 +40,48 @@ def edit_cell(doc, x, y, z, tool, color):
         doc['layers'].sort(key=lambda l:l['z'])
     rows[y]=rows[y][:x]+key+rows[y][x+1:]
     return True
+
+
+def pick_voxel(voxels, origin, direction, size):
+    """Traverse logical grid along a ray, then intersect actual partial block AABBs."""
+    import math
+    def intersect(lo,hi):
+        near,far=-math.inf,math.inf
+        normal=(0,0,0)
+        for i in range(3):
+            o,v=origin[i],direction[i]
+            if abs(v)<1e-12:
+                if o<lo[i] or o>hi[i]:
+                    return None
+                continue
+            a,b=(lo[i]-o)/v,(hi[i]-o)/v
+            sign=-1 if v>0 else 1
+            if a>b:
+                a,b=b,a
+            if a>near:
+                near=a
+                normal=tuple(sign if j==i else 0 for j in range(3))
+            far=min(far,b)
+            if near>far:
+                return None
+        return (near,far,normal) if far>=max(near,0) else None
+    bounds=intersect((0,0,0),size)
+    if bounds is None:
+        return None
+    t=max(0,bounds[0])+1e-8
+    end=bounds[1]
+    heights=getattr(voxels,'heights',{})
+    for _ in range(sum(size)+3):
+        if t>end+1e-8:
+            break
+        p=tuple(math.floor(origin[i]+direction[i]*t) for i in range(3))
+        if any(not 0<=p[i]<size[i] for i in range(3)):
+            break
+        next_t=min(((p[i]+(direction[i]>0)-origin[i])/direction[i]
+                    for i in range(3) if abs(direction[i])>1e-12),default=math.inf)
+        if p in voxels:
+            box=intersect(p,(p[0]+1,p[1]+1,p[2]+heights.get(p,4)/4))
+            if box and box[0]>=-1e-8 and box[0]<=next_t+1e-8:
+                return p,box[2]
+        t=next_t+1e-8
+    return None
