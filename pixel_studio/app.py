@@ -90,6 +90,9 @@ class PixelStudioApp(tk.Tk):
         self.file_menu_button = ttk.Button(self.header, text=tr('menu.file') + '  ▾', style='Toolbar.TButton',
                                            command=self._show_file_menu)
         self.file_menu_button.pack(side='left', padx=2, pady=9)
+        ttk.Button(self.header, text='3D', style='Toolbar.TButton',
+                   command=self.open_voxel_mode).pack(side='right', padx=8, pady=9)
+
         groups = [
             (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
                            (tr('menu.redo'), lambda: self.history_action('redo')),
@@ -147,6 +150,10 @@ class PixelStudioApp(tk.Tk):
             self.bind(sequence, lambda event, action=action: self._shortcut(action))
         self.bind('<KeyPress>', self._physical_shortcut)
         self.bind('<KeyPress>', self._hotkey_pressed, add='+')
+
+    def open_voxel_mode(self):
+        from .voxel_ui import VoxelWindow
+        VoxelWindow(self)
 
     def _popup_menu(self):
         return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
