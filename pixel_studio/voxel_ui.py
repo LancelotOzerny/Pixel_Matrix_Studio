@@ -11,6 +11,7 @@ from .voxel import parse_voxels, surface_faces, export_obj
 from .voxel_edit import pick_voxel, apply_model_tool, normalize_model, model_json
 from .theme import PANEL, RAISED, ACCENT, TEXT, BORDER
 from .palette import Tooltip
+from .tool_panel import ToolIconButton
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
@@ -42,6 +43,9 @@ class VoxelWindow(tk.Toplevel):
         self._recent = list(parent.settings.recent_files)
         self._render_camera = None
         self.tool_buttons = {}
+        self.pencil_height = '1'
+        self.voxel_clipboard = None
+        self.selected_cell = None
         bar = ttk.Frame(self)
         bar.pack(fill='x', padx=8, pady=8)
         ttk.Button(bar,text='2D',command=self.close).pack(side='left',padx=3)
@@ -68,14 +72,27 @@ class VoxelWindow(tk.Toplevel):
         viewport.pack(fill='both',expand=True,padx=8)
         tools=tk.Frame(viewport,bg=PANEL,padx=5,pady=5)
         tools.pack(side='left',fill='y')
-        for label,value in [('Куб 1.0','1'),('Куб 0.75','0.75'),('Куб 0.5','0.5'),('Куб 0.25','0.25'),('Удалить','erase'),('Закрасить','paint'),('Переместить вид','pan'),('Вращать вид','orbit')]:
-            button=tk.Canvas(tools,width=46,height=46,bg=RAISED,highlightthickness=0,cursor='hand2')
+        assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent.parent))/'assets'/'icons'
+        for label,value,icon,action in [
+            ('Выбрать воксель','select','select',lambda:self.select_edit_tool('select')),
+            ('Карандаш — высота блока','pencil','pencil',self.show_pencil_menu),
+            ('Удалить','erase','eraser',lambda:self.select_edit_tool('erase')),
+            ('Закрасить','paint','fill',lambda:self.select_edit_tool('paint')),
+            ('Выбрать цвет','color','color-picker',self.choose_edit_color),
+            ('Переместить вид','pan','pan',lambda:self.select_edit_tool('pan')),
+        ]:
+            button=ToolIconButton(tools,assets/(icon+'.png'),action)
             button.pack(pady=3)
             self.tool_buttons[value]=button
-            button.bind('<ButtonRelease-1>',lambda e,v=value:self.select_edit_tool(v))
             Tooltip(button,label)
-        self.color_button=tk.Button(tools,text='Цвет',bg=self.edit_color,command=self.choose_edit_color,width=4)
-        self.color_button.pack(pady=5)
+        self.height_label=ttk.Label(tools,text='1')
+        self.height_label.pack()
+        self.color_button=tk.Label(tools,bg=self.edit_color,width=4,height=1)
+        self.color_button.pack(pady=3)
+        self.pencil_menu=tk.Menu(tools,tearoff=False)
+        for height in ('1','0.75','0.5','0.25'):
+            self.pencil_menu.add_command(label=height,command=lambda h=height:self.choose_height(h))
+        ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit')).pack(pady=1)
         for label,dx,dy in [('←',-30,0),('→',30,0),('↑',0,-30),('↓',0,30)]:
             ttk.Button(tools,text=label,width=3,command=lambda x=dx,y=dy:self.move_view(x,y)).pack(pady=1)
         ttk.Button(tools,text='⌂',width=3,command=self.reset_view).pack(pady=1)
@@ -85,6 +102,8 @@ class VoxelWindow(tk.Toplevel):
         ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
         self.canvas.bind('<Configure>',lambda e:self.schedule_draw())
         self.canvas.bind('<ButtonPress-1>',self.left_press)
+        self.canvas.bind('<Motion>',self.pointer_motion)
+        self.canvas.bind('<Leave>',lambda e:self.clear_pointer())
         self.canvas.bind('<B1-Motion>',self.left_motion)
         self.canvas.bind('<ButtonRelease-1>',self.left_release)
         self.canvas.bind('<ButtonPress-3>',self.start_drag)
@@ -95,7 +114,7 @@ class VoxelWindow(tk.Toplevel):
         self.canvas.bind('<Button-5>',lambda e:self.scale(1/1.12))
 
         self.protocol('WM_DELETE_WINDOW',self.close)
-        for key,action in [('<Control-o>',self.open_json),('<Control-n>',self.new),('<Control-w>',self.new),('<Control-s>',self.save),('<Control-Shift-S>',lambda:self.save(True))]:
+        for key,action in [('<Control-o>',self.open_json),('<Control-n>',self.new),('<Control-w>',self.new),('<Control-s>',self.save),('<Control-c>',self.copy_voxel),('<Control-v>',self.paste_voxel),('<Control-Shift-S>',lambda:self.save(True))]:
             self.bind(key,lambda e,a=action:(a(),'break')[1])
         self.set_text(EXAMPLE)
         parent.withdraw()
@@ -148,6 +167,8 @@ class VoxelWindow(tk.Toplevel):
             raise ValueError('Модель должна содержать хотя бы один воксель')
         self.size,self.voxels=normalize_model(vox)
         self.dirty=False
+        self.selected_cell=None
+        self.pointer=None
         self.layer.set('Все')
         self.reset_view()
         self.invalidate_model()
@@ -238,46 +259,91 @@ class VoxelWindow(tk.Toplevel):
             self.edit_color=color
             self.color_button.configure(bg=color)
 
-    def select_edit_tool(self, value):
-        self.edit_tool.set(value)
-        for key,button in self.tool_buttons.items():
-            button.configure(bg=ACCENT if key==value else RAISED)
-            button.delete('all')
-            if key in ('erase','paint','pan','orbit'):
-                button.create_text(23,22,text={'erase':'×','paint':'▨','pan':'✥','orbit':'↻'}[key],fill=TEXT,font=('TkDefaultFont',24,'bold'))
-            else:
-                height=float(key)*19
-                y=33-height
-                button.create_polygon(8,y,26,y,38,y-7,20,y-7,fill='#b5d94e',outline=BORDER)
-                button.create_polygon(8,y,26,y,26,33,8,33,fill='#80a72d',outline=BORDER)
-                button.create_polygon(26,y,38,y-7,38,26,26,33,fill='#55751c',outline=BORDER)
-                button.create_text(23,40,text=key,fill=TEXT,font=('TkDefaultFont',8))
+    def show_pencil_menu(self):
+        self.select_edit_tool(self.pencil_height)
+        button=self.tool_buttons['pencil']
+        self.pencil_menu.tk_popup(button.winfo_rootx()+button.winfo_width(),button.winfo_rooty())
 
-    def edit_3d(self,e):
+    def choose_height(self,height):
+        self.pencil_height=height
+        self.height_label.configure(text=height)
+        self.select_edit_tool(height)
+
+    def select_edit_tool(self,value):
+        self.edit_tool.set(value)
+        active='pencil' if value in ('1','0.75','0.5','0.25') else value
+        for key,button in self.tool_buttons.items():
+            button.set_active(key==active)
+
+    def pointer_motion(self,e):
+        self.pointer=(e.x,e.y)
+
+    def clear_pointer(self):
+        self.pointer=None
+
+    def hit_at(self,x,y):
         if self._dragging or self._render_camera is None:
-            return
+            return None
         camera,right,down,view,focal,cw,ch,shown_layer,px,py=self._render_camera
         if shown_layer!=self.layer.get():
-            return
+            return None
         origin=tuple(camera[i]+self.size[i]/2 for i in range(3))
-        dx=(e.x-cw/2-px)/focal
-        dy=(e.y-ch/2-py)/focal
+        dx=(x-cw/2-px)/focal
+        dy=(y-ch/2-py)/focal
         direction=tuple(-view[i]+dx*right[i]+dy*down[i] for i in range(3))
         vox=self.voxels if shown_layer=='Все' else self.voxels.layer(int(shown_layer))
-        hit=pick_voxel(vox,origin,direction,self.size)
+        return pick_voxel(vox,origin,direction,self.size)
+
+    def keyboard_hit(self):
+        pointer=getattr(self,'pointer',None)
+        if pointer is not None:
+            return self.hit_at(*pointer)
+        return None
+
+    def copy_voxel(self):
+        hit=self.keyboard_hit()
+        cell=hit[0] if hit else self.selected_cell
+        if cell not in self.voxels:
+            self.status.set('Выберите воксель или наведите на него курсор')
+            return
+        self.voxel_clipboard=(self.voxels[cell],self.voxels.heights.get(cell,4))
+        self.status.set('Воксель скопирован: '+str(self.voxel_clipboard[1]/4))
+
+    def paste_voxel(self):
+        if self.voxel_clipboard is None:
+            self.status.set('Сначала скопируйте воксель (Ctrl+C)')
+            return
+        hit=self.keyboard_hit()
+        if not hit:
+            self.status.set('Наведите курсор на грань для вставки')
+            return
+        color,q=self.voxel_clipboard
+        self.apply_at(hit,str(q/4),color)
+
+    def edit_3d(self,e):
+        self.pointer=(e.x,e.y)
+        hit=self.hit_at(e.x,e.y)
         if not hit:
             return
+        if self.edit_tool.get()=='select':
+            self.selected_cell=hit[0]
+            self.schedule_draw()
+            return
+        self.apply_at(hit,self.edit_tool.get(),self.edit_color)
+
+    def apply_at(self,hit,tool,color):
         cell,normal=hit
         try:
-            result=apply_model_tool(self.voxels,cell,normal,self.edit_tool.get(),self.edit_color)
+            result=apply_model_tool(self.voxels,cell,normal,tool,color)
         except ValueError as exc:
             messagebox.showerror('3D',str(exc),parent=self)
             return
         if result is None:
-            if self.edit_tool.get()=='erase' and len(self.voxels)==1:
+            if tool=='erase' and len(self.voxels)==1:
                 self.status.set('Нельзя удалить последний воксель')
             return
         self.size,self.voxels=result
+        self.selected_cell=None
         self.dirty=True
         self.layer.set('Все')
         self.invalidate_model()
@@ -390,6 +456,16 @@ class VoxelWindow(tk.Toplevel):
             visible.append((depth,pts,fill))
         for _,pts,fill in sorted(visible,key=lambda f:f[0]):
             painter.polygon([project(p) for p in pts],fill=fill)
+        if self.selected_cell in self.voxels and (self.layer.get()=='Все' or self.selected_cell[2]==int(self.layer.get())):
+            x,y,z=self.selected_cell
+            height=self.voxels.heights.get(self.selected_cell,4)/4
+            vertices=[(x+i-w/2,y+j-d/2,z+k*height-h/2)
+                      for i in (0,1) for j in (0,1) for k in (0,1)]
+            for i in range(8):
+                for bit in (1,2,4):
+                    j=i^bit
+                    if i<j:
+                        painter.line([project(vertices[i]),project(vertices[j])],fill='#ffe16b',width=2)
         if quality!=1:
             image=image.resize((cw,ch),Image.Resampling.NEAREST)
         self._image=ImageTk.PhotoImage(image,master=self.canvas)
