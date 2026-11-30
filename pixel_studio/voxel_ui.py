@@ -1,5 +1,6 @@
-"""MVP voxel workspace using Tk canvas and orthographic projection."""
+"""MVP voxel workspace using Tk canvas and cached perspective projection."""
 import math
+from PIL import Image, ImageDraw, ImageTk
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
@@ -20,6 +21,11 @@ class VoxelWindow(tk.Toplevel):
         self.angle = 0.65
         self.elevation = 0.55
         self.zoom = 1.0
+        self._faces = None
+        self._face_layer = None
+        self._pending_draw = None
+        self._image = None
+        self._dragging = False
         self.layer = tk.StringVar(value='Все')
         self.status = tk.StringVar()
         bar = ttk.Frame(self)
@@ -29,7 +35,7 @@ class VoxelWindow(tk.Toplevel):
         ttk.Label(bar,text='Слой Z:').pack(side='left',padx=(12,3))
         self.layers = ttk.Combobox(bar,textvariable=self.layer,state='readonly',width=7)
         self.layers.pack(side='left')
-        self.layers.bind('<<ComboboxSelected>>',lambda e:self.draw())
+        self.layers.bind('<<ComboboxSelected>>',lambda e:self.schedule_draw())
         panes = ttk.Panedwindow(self,orient='horizontal')
         panes.pack(fill='both',expand=True,padx=8)
         left = ttk.Frame(panes)
@@ -47,6 +53,7 @@ class VoxelWindow(tk.Toplevel):
         self.canvas.bind('<Configure>',lambda e:self.draw())
         self.canvas.bind('<ButtonPress-1>',self.start_drag)
         self.canvas.bind('<B1-Motion>',self.drag)
+        self.canvas.bind('<ButtonRelease-1>',self.end_drag)
         self.canvas.bind('<MouseWheel>',lambda e:self.scale(1.12 if e.delta>0 else 1/1.12))
         self.canvas.bind('<Button-4>',lambda e:self.scale(1.12))
         self.canvas.bind('<Button-5>',lambda e:self.scale(1/1.12))
@@ -66,6 +73,9 @@ class VoxelWindow(tk.Toplevel):
 
     def close(self):
         if self.confirm():
+            if self._pending_draw is not None:
+                self.after_cancel(self._pending_draw)
+                self._pending_draw = None
             self.parent.deiconify()
             self.destroy()
 
@@ -100,10 +110,11 @@ class VoxelWindow(tk.Toplevel):
         except ValueError as e:
             messagebox.showerror('JSON',str(e),parent=self)
             return False
+        self._faces = None
         self.layers.configure(values=['Все']+[str(i) for i in range(self.size[2])])
         if self.layer.get() not in self.layers['values']:
             self.layer.set('Все')
-        self.draw()
+        self.schedule_draw()
         return True
 
     def save(self):
@@ -134,40 +145,111 @@ class VoxelWindow(tk.Toplevel):
 
     def start_drag(self,e):
         self.last=(e.x,e.y)
+        self._dragging = True
 
     def drag(self,e):
         x,y=self.last
         self.angle+=(e.x-x)*0.012
         self.elevation=max(0.08,min(1.5,self.elevation+(e.y-y)*0.012))
         self.last=(e.x,e.y)
-        self.draw()
+        self.schedule_draw()
+
+    def end_drag(self,e):
+        self._dragging = False
+        self.schedule_draw()
 
     def scale(self,factor):
         self.zoom=max(0.15,min(8,self.zoom*factor))
-        self.draw()
+        self.schedule_draw()
+
+    def schedule_draw(self):
+        # Coalesce bursts of mouse and resize events; render latest camera only.
+        if self._pending_draw is None:
+            self._pending_draw = self.after(16,self.draw)
+
+    def mesh(self):
+        layer=self.layer.get()
+        if self._faces is not None and self._face_layer==layer:
+            return self._faces
+        w,d,h=self.size
+        vox=self.voxels if layer=='Все' else {p:c for p,c in self.voxels.items() if p[2]==int(layer)}
+        # Merge adjacent coplanar faces of the same color into rectangles.
+        planes={}
+        for normal,pts,color in surface_faces(vox):
+            axis=next(i for i,v in enumerate(normal) if v)
+            u,v=[i for i in range(3) if i!=axis]
+            plane=pts[0][axis]
+            key=(axis,normal[axis],plane,color)
+            planes.setdefault(key,set()).add((min(p[u] for p in pts),min(p[v] for p in pts)))
+        faces=[]
+        for (axis,sign,plane,color), cells in planes.items():
+            u,v=[i for i in range(3) if i!=axis]
+            shade=0.98 if axis==2 else 0.78 if axis==0 else 0.60
+            fill=tuple(int(int(color[i:i+2],16)*shade) for i in (1,3,5))
+            while cells:
+                a,b=min(cells,key=lambda p:(p[1],p[0]))
+                width=1
+                while (a+width,b) in cells:
+                    width+=1
+                height=1
+                while all((a+i,b+height) in cells for i in range(width)):
+                    height+=1
+                for j in range(height):
+                    for i in range(width):
+                        cells.remove((a+i,b+j))
+                corners=[]
+                for x,y in ((a,b),(a+width,b),(a+width,b+height),(a,b+height)):
+                    p=[0,0,0]
+                    p[axis],p[u],p[v]=plane,x,y
+                    corners.append((p[0]-w/2,p[1]-d/2,p[2]-h/2))
+                center=tuple(sum(p[i] for p in corners)/4 for i in range(3))
+                faces.append((axis,sign,tuple(corners),center,fill))
+        self._faces=faces
+        self._face_layer=layer
+        self._voxel_count=len(vox)
+        return faces
 
     def draw(self):
-        self.canvas.delete('all')
+        self._pending_draw=None
         w,d,h=self.size
-        vox=self.voxels if self.layer.get()=='Все' else {p:c for p,c in self.voxels.items() if p[2]==int(self.layer.get())}
         cw,ch=self.canvas.winfo_width(),self.canvas.winfo_height()
-        scale=max(1,min(cw,ch)*0.75/(w+d+h))*self.zoom
+        if cw<2 or ch<2:
+            return
+        faces=self.mesh()
+        # Perspective orbit camera. Keep the camera outside the bounding sphere.
         a,b=math.cos(self.angle),math.sin(self.angle)
         s,t=math.sin(self.elevation),math.cos(self.elevation)
-        view=(b*t,a*t,s)
+        vx,vy,vz=b*t,a*t,s
+        radius=max(1,math.sqrt(w*w+d*d+h*h)/2)
+        distance=radius*2.8
+        focal=min(cw,ch)*1.05*self.zoom
+        camera=(vx*distance,vy*distance,vz*distance)
+        quality=0.65 if self._dragging else 1.0
+        iw,ih=max(1,int(cw*quality)),max(1,int(ch*quality))
+        image=Image.new('RGB',(iw,ih),'#181c25')
+        painter=ImageDraw.Draw(image)
+        projected={}
         def project(p):
-            x,y,z=p[0]-w/2,p[1]-d/2,p[2]-h/2
-            return (cw/2+scale*(a*x-b*y),ch/2+scale*(s*(b*x+a*y)-t*z))
-        faces=[]
-        count=0
-        for n,pts,color in surface_faces(vox):
-            count+=1
-            if sum(v*k for v,k in zip(n,view))<=0:
+            if p not in projected:
+                x,y,z=p
+                depth=x*vx+y*vy+z*vz
+                k=focal/(distance-depth)
+                projected[p]=((cw/2+k*(a*x-b*y))*quality,
+                              (ch/2+k*(s*(b*x+a*y)-t*z))*quality)
+            return projected[p]
+        visible=[]
+        for axis,sign,pts,center,fill in faces:
+            if sign*(camera[axis]-center[axis])<=0:
                 continue
-            depth=sum(sum(v*k for v,k in zip(p,view)) for p in pts)/4
-            shade=0.98 if n[2] else 0.78 if n[0] else 0.60
-            fill='#'+''.join(f'{int(int(color[i:i+2],16)*shade):02x}' for i in (1,3,5))
-            faces.append((depth,pts,fill))
-        for _,pts,fill in sorted(faces,key=lambda f:f[0]):
-            self.canvas.create_polygon([v for p in pts for v in project(p)],fill=fill,outline='')
-        self.status.set(f'{w} × {d} × {h} | Вокселей: {len(vox)} | Граней: {count} | Мышь: вращение, колесо: масштаб')
+            depth=center[0]*vx+center[1]*vy+center[2]*vz
+            visible.append((depth,pts,fill))
+        for _,pts,fill in sorted(visible,key=lambda f:f[0]):
+            painter.polygon([project(p) for p in pts],fill=fill)
+        if quality!=1:
+            image=image.resize((cw,ch),Image.Resampling.NEAREST)
+        self._image=ImageTk.PhotoImage(image,master=self.canvas)
+        if not hasattr(self,'_image_item'):
+            self._image_item=self.canvas.create_image(0,0,anchor='nw',image=self._image)
+        else:
+            self.canvas.itemconfigure(self._image_item,image=self._image)
+        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | Мышь: вращение, колесо: масштаб')
