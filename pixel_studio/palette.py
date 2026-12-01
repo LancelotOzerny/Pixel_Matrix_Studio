@@ -48,8 +48,9 @@ class PalettePanel(ttk.Frame):
     MIN_GAP = 2
     ADD_COLOR = object()
 
-    def __init__(self, master, on_select, on_add, on_delete, on_edit, on_eyedropper, on_color_dialog):
+    def __init__(self, master, on_select, on_add, on_delete, on_edit, on_eyedropper, on_color_dialog, include_transparent=True):
         super().__init__(master, width=self.WIDTH, style='Panel.TFrame')
+        self.include_transparent=include_transparent
         self.on_select, self.on_add, self.on_delete = on_select, on_add, on_delete
         self.on_edit, self.on_eyedropper, self.on_color_dialog = on_edit, on_eyedropper, on_color_dialog
         self.colors, self.selected, self._state, self._updating_hex = [], TRANSPARENT, None, False
@@ -120,7 +121,7 @@ class PalettePanel(ttk.Frame):
         return tk.Frame(self, background=BORDER, height=1)
 
     def update_colors(self, document, selected):
-        self.colors = list(dict.fromkeys([TRANSPARENT] + (list(document.palette.values()) if document else [])))
+        self.colors = list(dict.fromkeys(([TRANSPARENT] if self.include_transparent else []) + (list(document.palette.values()) if document else [])))
         self.selected = selected
         state = (tuple(self.colors), selected)
         if state != self._state:

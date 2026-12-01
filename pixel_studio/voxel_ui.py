@@ -10,10 +10,11 @@ from dataclasses import replace
 from .voxel import parse_voxels, surface_faces, export_obj
 from .voxel_edit import pick_voxel, apply_model_tool, normalize_model, model_json, make_template, stamp_template, template_placement, placement_valid
 from .theme import PANEL, RAISED, ACCENT, TEXT, BORDER
-from .palette import Tooltip
+from .palette import Tooltip, PalettePanel, parse_hex_color, color_hex
+from types import SimpleNamespace
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
-from .tool_panel import ToolIconButton
+from .tool_panel import ToolIconButton, FloatingToolPanel
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
@@ -46,6 +47,12 @@ class VoxelWindow(ttk.Frame):
         self.voxel_clipboard = None
         self.selected_cell = None
         self.selection=set()
+        self.selection_mode='brush'
+        self.selection_stroke=False
+        self.area_start=None
+        self.area_end=None
+        self.area_base=set()
+        self.middle_drag=False
         self.target=(0.5,0.5,0.5)
         self.camera_distance=2.8
         self.grid_enabled=tk.BooleanVar(master=self,value=False)
@@ -69,18 +76,22 @@ class VoxelWindow(ttk.Frame):
         self.layers.bind('<<ComboboxSelected>>',lambda e:self.schedule_draw())
         viewport=ttk.Frame(self)
         viewport.pack(fill='both',expand=True,padx=8)
-        tools=tk.Frame(viewport,bg=PANEL,padx=5,pady=5)
-        tools.pack(side='left',fill='y')
+        self.floating_tools=FloatingToolPanel(viewport)
+        tools=self.floating_tools.content
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent.parent))/'assets'/'icons'
         for label,value,icon,action in [
-            ('Выбрать воксель','select','select',lambda:self.select_edit_tool('select')),
+            ('Выделение — кисть / область','select','select',self.show_selection_modes),
             ('Карандаш — высота блока','pencil','pencil',self.show_pencil_menu),
             ('Удалить','erase','eraser',lambda:self.select_edit_tool('erase')),
             ('Закрасить','paint','fill',lambda:self.select_edit_tool('paint')),
             ('Пипетка','eyedropper','eyedropper',lambda:self.select_edit_tool('eyedropper')),
             ('Переместить вид','pan','pan',lambda:self.select_edit_tool('pan')),
+            ('Шаблоны','template','model',self.show_templates),
         ]:
-            button=ToolIconButton(tools,assets/(icon+'.png'),action)
+            icon_path=assets/(icon+'.png')
+            if icon=='model' and not icon_path.is_file():
+                icon_path=assets/'select.png'
+            button=ToolIconButton(tools,icon_path,action)
             button.pack(pady=3)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
@@ -94,19 +105,21 @@ class VoxelWindow(ttk.Frame):
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
         orbit.pack(pady=1)
         Tooltip(orbit,'Вращение (R)')
-        self.template_button=ttk.Button(tools,text='Шаблоны ▾',command=self.show_templates)
-        self.template_button.pack(pady=4)
-        Tooltip(self.template_button,'Шаблоны (T)')
+        self.template_button=self.tool_buttons['template']
+        self.template_label=ttk.Label(tools,text='',wraplength=62)
+        self.template_label.pack()
+        self.selection_menu=tk.Menu(tools,tearoff=False)
+        self.selection_menu.add_command(label='Кисть',command=lambda:self.set_selection_mode('brush'))
+        self.selection_menu.add_command(label='Область',command=lambda:self.set_selection_mode('area'))
         ttk.Button(tools,text='⌂',width=3,command=self.reset_view).pack(pady=1)
         self.select_edit_tool('1')
         self.canvas = tk.Canvas(viewport,bg='#181c25',highlightthickness=0)
         self.canvas.pack(side='left',fill='both',expand=True)
-        palette=ttk.Frame(viewport,padding=6)
-        palette.pack(side='right',fill='y')
-        ttk.Label(palette,text='Палитра').pack(anchor='w')
-        ttk.Button(palette,text='+ Цвет',command=self.choose_edit_color).pack(fill='x',pady=4)
-        self.swatches=ttk.Frame(palette)
-        self.swatches.pack(fill='x')
+        self.palette_panel=PalettePanel(viewport,self.palette_select,self.choose_edit_color,
+            self.palette_delete,self.palette_edit,lambda:self.select_edit_tool('eyedropper'),
+            self.choose_edit_color,include_transparent=False)
+        self.palette_panel.pack(side='right',fill='y')
+        self.floating_tools.attach(self.canvas)
         ttk.Checkbutton(bar,text='Сетка',variable=self.grid_enabled,command=self.schedule_draw).pack(side='left',padx=6)
         ttk.Button(bar,text='Настройки сетки',command=self.configure_grid).pack(side='left')
         ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
@@ -117,6 +130,9 @@ class VoxelWindow(ttk.Frame):
         self.canvas.bind('<Leave>',lambda e:self.clear_pointer())
         self.canvas.bind('<B1-Motion>',self.left_motion)
         self.canvas.bind('<ButtonRelease-1>',self.left_release)
+        self.canvas.bind('<ButtonPress-2>',self.middle_press)
+        self.canvas.bind('<B2-Motion>',self.middle_motion)
+        self.canvas.bind('<ButtonRelease-2>',self.middle_release)
         self.canvas.bind('<ButtonPress-3>',self.right_press)
         self.canvas.bind('<B3-Motion>',self.right_motion)
         self.canvas.bind('<ButtonRelease-3>',self.right_release)
@@ -136,7 +152,7 @@ class VoxelWindow(ttk.Frame):
         if sys.platform=='win32' and 65<=e.keycode<=90:
             key=chr(e.keycode).lower()
         if e.state & 4:
-            actions={'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
+            actions={'a':self.select_all,'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
                      'o':self.parent.load_file,'n':self.parent.open_voxel_mode,'w':self.parent.close_tab}
             if key in actions:
                 actions[key]()
@@ -252,6 +268,8 @@ class VoxelWindow(ttk.Frame):
             self._dragging=True
         elif tool=='orbit':
             self.start_drag(e)
+        elif tool=='select':
+            self.begin_selection(e)
         else:
             self.stroke_seen.clear()
             self.stroke_active=tool in ('1','0.75','0.5','0.25','erase','paint')
@@ -264,15 +282,106 @@ class VoxelWindow(ttk.Frame):
             self.move_view(e.x-x,e.y-y)
         elif self.edit_tool.get()=='orbit' and self._dragging:
             self.drag(e)
+        elif self.selection_stroke:
+            self.continue_selection(e)
         elif self.stroke_active:
             self.edit_3d(e)
 
     def left_release(self,e):
+        if self.selection_stroke:
+            self.continue_selection(e)
+            self.selection_stroke=False
+            self.area_start=self.area_end=None
+            self.schedule_draw()
         self.stroke_active=False
         self.stroke_seen.clear()
         if self._panning or self.edit_tool.get()=='orbit':
             self._panning=False
             self.end_drag(e)
+
+    def middle_press(self,e):
+        self.middle_drag=True
+        self.last=(e.x,e.y)
+        self._dragging=True
+        self.canvas.focus_set()
+        return 'break'
+
+    def middle_motion(self,e):
+        if self.middle_drag:
+            x,y=self.last
+            self.last=(e.x,e.y)
+            self.move_view(e.x-x,e.y-y)
+        return 'break'
+
+    def middle_release(self,e):
+        if self.middle_drag:
+            self.middle_drag=False
+            self.end_drag(e)
+        return 'break'
+
+    def show_selection_modes(self):
+        self.select_edit_tool('select')
+        button=self.tool_buttons['select']
+        self.selection_menu.tk_popup(button.winfo_rootx()+button.winfo_width(),button.winfo_rooty())
+
+    def set_selection_mode(self,mode):
+        self.selection_mode=mode
+        self.select_edit_tool('select')
+
+    def select_all(self):
+        self.select_edit_tool('select')
+        self.selection=set(self.voxels)
+        self.selected_cell=next(iter(self.selection),None)
+        self.schedule_draw()
+
+    def begin_selection(self,e):
+        self.selection_stroke=True
+        self.area_base=set(self.selection) if e.state & 0x0005 else set()
+        self.selection=set(self.area_base)
+        self.stroke_seen.clear()
+        if self.selection_mode=='area':
+            self.area_start=self.area_end=(e.x,e.y)
+        else:
+            self.area_start=self.area_end=None
+        self.continue_selection(e)
+
+    def continue_selection(self,e):
+        self.pointer=(e.x,e.y)
+        if self.selection_mode=='area':
+            self.area_end=(e.x,e.y)
+            self.selection=self.area_base | self.area_cells()
+        else:
+            hit=self.hit_at(e.x,e.y)
+            if hit and hit[0] not in self.stroke_seen:
+                self.stroke_seen.add(hit[0])
+                self.selection.add(hit[0])
+        self.selected_cell=next(iter(self.selection),None)
+        self.schedule_draw()
+
+    def area_cells(self):
+        # Screen-space rectangle selects all projected voxel centers, including hidden ones.
+        if self._render_camera is None or self.area_start is None:
+            return set()
+        camera,right,down,view,focal,cw,ch,layer,px,py=self._render_camera
+        x0,x1=sorted((self.area_start[0],self.area_end[0]))
+        y0,y1=sorted((self.area_start[1],self.area_end[1]))
+        if x1-x0<3 and y1-y0<3:
+            hit=self.hit_at(*self.area_end)
+            return {hit[0]} if hit else set()
+        selected=set()
+        for cell in self.voxels:
+            if layer!='Все' and cell[2]!=int(layer):
+                continue
+            center=(cell[0]+.5,cell[1]+.5,cell[2]+self.voxels.heights.get(cell,4)/8)
+            rel=tuple(center[i]-self.size[i]/2-camera[i] for i in range(3))
+            depth=-sum(rel[i]*view[i] for i in range(3))
+            if depth<=.01:
+                continue
+            x=cw/2+px+focal*sum(rel[i]*right[i] for i in range(3))/depth
+            y=ch/2+py+focal*sum(rel[i]*down[i] for i in range(3))/depth
+            if x0<=x<=x1 and y0<=y<=y1:
+                selected.add(cell)
+        return selected
 
     def choose_edit_color(self):
         _,color=colorchooser.askcolor(color=self.edit_color,parent=self)
@@ -298,7 +407,7 @@ class VoxelWindow(ttk.Frame):
         self._hover_key=None
         self.schedule_draw()
         if value!='template':
-            self.template_button.configure(text='Шаблоны ▾')
+            self.template_label.configure(text='')
         active='pencil' if value in ('1','0.75','0.5','0.25') else value
         for key,button in self.tool_buttons.items():
             button.set_active(key==active)
@@ -466,16 +575,38 @@ class VoxelWindow(ttk.Frame):
         self.edit_color=color
         self.color_button.configure(bg=color)
 
+    def palette_select(self,color):
+        if color[3]!=255:
+            return
+        self.set_color(color_hex(color).lower())
+        self.refresh_palette()
+
+    def palette_delete(self,color):
+        value=color_hex(color).lower()
+        if value in self.voxels.values():
+            messagebox.showinfo('Палитра','Цвет используется в модели',parent=self)
+            return
+        self.library['colors']=[c for c in self.library['colors'] if c.lower()!=value]
+        self.save_library()
+        self.refresh_palette()
+
+    def palette_edit(self,source,target):
+        if target[3]!=255:
+            self.refresh_palette()
+            return
+        # Hex edits create a reusable color rather than recoloring existing voxels.
+        value=color_hex(target).lower()
+        if value not in self.library['colors']:
+            self.library['colors'].append(value)
+            self.save_library()
+        self.set_color(value)
+        self.refresh_palette()
+
     def refresh_palette(self):
-        for child in self.swatches.winfo_children():
-            child.destroy()
-        colors=list(dict.fromkeys(self.library['colors']+sorted(set(self.voxels.values()))))
-        for i,color in enumerate(colors):
-            button=tk.Button(self.swatches,bg=color,width=3,height=1,
-                             relief='sunken' if color==self.edit_color else 'raised',
-                             command=lambda c=color:(self.set_color(c),self.refresh_palette()))
-            button.grid(row=i//4,column=i%4,padx=1,pady=1)
-            Tooltip(button,color)
+        colors=list(dict.fromkeys(self.library['colors']+sorted(set(self.voxels.values()))+[self.edit_color]))
+        rgba=[parse_hex_color(c) for c in colors]
+        document=SimpleNamespace(palette={i:c for i,c in enumerate(rgba) if c and c[3]==255})
+        self.palette_panel.update_colors(document,parse_hex_color(self.edit_color))
 
     def configure_grid(self):
         step=simpledialog.askinteger('Сетка','Шаг сетки (вокселей)',initialvalue=self.grid_step.get(),minvalue=1,maxvalue=128,parent=self)
@@ -594,7 +725,7 @@ class VoxelWindow(ttk.Frame):
         self.active_template=template
         self._ghost_cache=None
         self.select_edit_tool('template')
-        self.template_button.configure(text=name+' ▾')
+        self.template_label.configure(text=name)
 
     def start_drag(self,e):
         self.last=(e.x,e.y)
@@ -770,6 +901,13 @@ class VoxelWindow(ttk.Frame):
                             if i<j:
                                 brush.line([project(vertices[i]),project(vertices[j])],fill='white',width=2)
                     image=Image.blend(image,overlay,0.35)
+        if self.area_start is not None and self.area_end is not None:
+            overlay=image.copy()
+            brush=ImageDraw.Draw(overlay)
+            x0,x1=sorted((self.area_start[0]*quality,self.area_end[0]*quality))
+            y0,y1=sorted((self.area_start[1]*quality,self.area_end[1]*quality))
+            brush.rectangle((x0,y0,x1,y1),fill='#537bcb',outline='#d0e0ff',width=2)
+            image=Image.blend(image,overlay,0.22)
         if quality!=1:
             image=image.resize((cw,ch),Image.Resampling.NEAREST)
         self._image=ImageTk.PhotoImage(image,master=self.canvas)
@@ -777,4 +915,4 @@ class VoxelWindow(ttk.Frame):
             self._image_item=self.canvas.create_image(0,0,anchor='nw',image=self._image)
         else:
             self.canvas.itemconfigure(self._image_item,image=self._image)
-        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | ЛКМ: инструмент | ПКМ: вращение | Колесо: масштаб'+hint)
+        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | Выбрано: {len(self.selection)} | ЛКМ: инструмент | СКМ: перемещение | ПКМ: вращение | Колесо: масштаб'+hint)
