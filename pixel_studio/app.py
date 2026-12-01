@@ -93,6 +93,7 @@ class PixelStudioApp(tk.Tk):
                                            command=self._show_file_menu)
         self.file_menu_button.pack(side='left', padx=2, pady=9)
         self.mode_buttons=[]
+        self.mode_menus=[]
 
         groups = [
             (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
@@ -128,8 +129,8 @@ class PixelStudioApp(tk.Tk):
                                                    command=lambda code=code: self.change_language(code))
                 menu.add_separator()
                 menu.add_cascade(label=tr('menu.language'), menu=language_menu)
-            button.configure(command=lambda b=button, m=menu: m.tk_popup(
-                b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+            self.mode_menus.append(menu)
+            button.configure(command=lambda b=button, m=menu, idx=len(self.mode_menus)-1: self.show_mode_menu(b,m,idx))
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
@@ -152,6 +153,27 @@ class PixelStudioApp(tk.Tk):
             self.bind(sequence, lambda event, action=action: self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action))
         self.bind('<KeyPress>', self._physical_shortcut)
         self.bind('<KeyPress>', self._hotkey_pressed, add='+')
+
+    def show_mode_menu(self,button,menu,index):
+        voxel=self.active_voxel
+        if not voxel:
+            menu.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
+            return
+        current=self._popup_menu()
+        groups=[
+            [(tr('menu.undo'),lambda:voxel.history()),(tr('menu.redo'),lambda:voxel.history(True)),
+             ('Выделить всё',voxel.select_all),('Снять выделение',voxel.clear_selection),
+             (tr('menu.settings'),self.show_settings)],
+            [('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
+            [(tr('menu.zoom_in'),lambda:voxel.scale(1.12)),(tr('menu.zoom_out'),lambda:voxel.scale(1/1.12)),
+             (tr('menu.fit'),voxel.reset_view),(tr('menu.center'),voxel.reset_view),
+             ('Настройки сетки',voxel.configure_grid)]
+        ]
+        for label,action in groups[index]:
+            current.add_command(label=label,command=action)
+        if index==2:
+            current.add_checkbutton(label='Сетка',variable=voxel.grid_enabled,command=voxel.schedule_draw)
+        current.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
 
     @property
     def active_voxel(self):
@@ -739,7 +761,7 @@ class PixelStudioApp(tk.Tk):
             viewport.set_background(settings.background_color)
             viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
             viewport.set_checkerboard(settings.checkerboard_background)
-        self.tool_panel.attach(self.viewport.canvas)
+        self._tab_changed()
         self._close_settings()
 
     def toggle_checkerboard(self) -> None:
@@ -754,20 +776,29 @@ class PixelStudioApp(tk.Tk):
             pass
 
     def _tab_changed(self, event: tk.Event | None = None) -> None:
-        if self.active_voxel:
-            self.tool_panel.place_forget()
-            self.palette_panel.pack_forget()
-            if str(self.palette_panel) in self.editor_panes.panes():
-                self.editor_panes.forget(self.palette_panel)
-            for button in self.mode_buttons:
-                button.configure(state='disabled')
-            self.active_voxel.canvas.focus_set()
+        panel=self.palette_panel
+        voxel=self.active_voxel
+        if voxel:
+            self.tool_panel.detach()
+            panel.include_transparent=False
+            panel.on_select=voxel.palette_select
+            panel.on_add=voxel.choose_edit_color
+            panel.on_delete=voxel.palette_delete
+            panel.on_edit=voxel.palette_edit
+            panel.on_eyedropper=lambda:voxel.select_edit_tool('eyedropper')
+            panel.on_color_dialog=voxel.choose_edit_color
+            voxel.refresh_palette()
+            voxel.floating_tools.attach(voxel.canvas)
+            voxel.canvas.focus_set()
             self.status.set('3D')
             return
-        if str(self.palette_panel) not in self.editor_panes.panes():
-            self.editor_panes.add(self.palette_panel,minsize=200,width=200)
-        for button in self.mode_buttons:
-            button.configure(state='normal')
+        panel.include_transparent=True
+        panel.on_select=self.select_color
+        panel.on_add=self.add_palette_color
+        panel.on_delete=self.delete_palette_color
+        panel.on_edit=self.edit_palette_color
+        panel.on_eyedropper=self.activate_eyedropper
+        panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)

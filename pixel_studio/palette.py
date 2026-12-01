@@ -71,8 +71,8 @@ class PalettePanel(ttk.Frame):
         self.hex_entry.pack(side='left', fill='x', expand=True)
         self.hex_entry.bind('<Return>', self._commit_hex)
         self.hex_entry.bind('<FocusOut>', self._commit_hex)
-        ttk.Button(controls, text='⌖', width=2, cursor='hand2', command=self.on_eyedropper).pack(side='left', padx=(6, 0))
-        self.color_button = ttk.Button(controls, text='◉', width=2, cursor='hand2', command=self.on_color_dialog)
+        ttk.Button(controls, text='⌖', width=2, cursor='hand2', command=lambda:self.on_eyedropper()).pack(side='left', padx=(6, 0))
+        self.color_button = ttk.Button(controls, text='◉', width=2, cursor='hand2', command=lambda:self.on_color_dialog())
         self.color_button.pack(side='left', padx=(4, 0))
         eyedropper_icon = self._load_icon('eyedropper.png')
         picker_icon = self._load_icon('color-picker.png')
@@ -101,7 +101,7 @@ class PalettePanel(ttk.Frame):
         self._separator().pack(fill='x', padx=10, pady=(5, 10))
         footer = ttk.Frame(self, style='Panel.TFrame')
         footer.pack(fill='x', padx=10, pady=(0, 10))
-        ttk.Button(footer, text=tr('new_document.create'), cursor='hand2', command=self.on_add).pack(side='right')
+        ttk.Button(footer, text=tr('new_document.create'), cursor='hand2', command=lambda:self.on_add()).pack(side='right')
 
         footer.destroy()
 

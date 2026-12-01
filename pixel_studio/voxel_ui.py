@@ -39,6 +39,8 @@ class VoxelWindow(ttk.Frame):
         self.edit_color = '#93bb26'
         self.pan_x = self.pan_y = 0
         self.dirty = False
+        self.undo_stack=[]
+        self.redo_stack=[]
         self._panning = False
         self._recent = list(parent.settings.recent_files)
         self._render_camera = None
@@ -115,15 +117,12 @@ class VoxelWindow(ttk.Frame):
         self.select_edit_tool('1')
         self.canvas = tk.Canvas(viewport,bg='#181c25',highlightthickness=0)
         self.canvas.pack(side='left',fill='both',expand=True)
-        self.palette_panel=PalettePanel(viewport,self.palette_select,self.choose_edit_color,
-            self.palette_delete,self.palette_edit,lambda:self.select_edit_tool('eyedropper'),
-            self.choose_edit_color,include_transparent=False)
-        self.palette_panel.pack(side='right',fill='y')
         self.floating_tools.attach(self.canvas)
+        self.canvas.bind('<Map>',lambda e:self.floating_tools.attach(self.canvas),add='+')
         ttk.Checkbutton(bar,text='Сетка',variable=self.grid_enabled,command=self.schedule_draw).pack(side='left',padx=6)
         ttk.Button(bar,text='Настройки сетки',command=self.configure_grid).pack(side='left')
         ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
-        self.canvas.bind('<Configure>',lambda e:self.schedule_draw())
+        self.canvas.bind('<Configure>',lambda e:self.schedule_draw(),add='+')
         self.canvas.bind('<ButtonPress-1>',self.left_press)
         self.canvas.bind('<Enter>',lambda e:self.canvas.focus_set())
         self.canvas.bind('<Motion>',self.pointer_motion)
@@ -152,7 +151,7 @@ class VoxelWindow(ttk.Frame):
         if sys.platform=='win32' and 65<=e.keycode<=90:
             key=chr(e.keycode).lower()
         if e.state & 4:
-            actions={'a':self.select_all,'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
+            actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
                      'o':self.parent.load_file,'n':self.parent.open_voxel_mode,'w':self.parent.close_tab}
             if key in actions:
                 actions[key]()
@@ -187,6 +186,8 @@ class VoxelWindow(ttk.Frame):
             raise ValueError('Модель должна содержать хотя бы один воксель')
         self.size,self.voxels=normalize_model(vox)
         self.dirty=False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
         self.world_offset=(0,0,0)
         self.selected_cell=None
         self.selection.clear()
@@ -542,6 +543,10 @@ class VoxelWindow(ttk.Frame):
         self.commit_edit(result)
 
     def commit_edit(self,result):
+        self.undo_stack.append((self.size,self.voxels,self.world_offset))
+        if len(self.undo_stack)>50:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
         self.size,self.voxels,shift=result
         self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
@@ -551,6 +556,21 @@ class VoxelWindow(ttk.Frame):
         self.dirty=True
         self.parent.voxel_title(self)
         self.layer.set('Все')
+        self.invalidate_model()
+
+    def history(self,redo=False):
+        source,target=(self.redo_stack,self.undo_stack) if redo else (self.undo_stack,self.redo_stack)
+        if not source:
+            return
+        target.append((self.size,self.voxels,self.world_offset))
+        old_offset=self.world_offset
+        self.size,self.voxels,self.world_offset=source.pop()
+        self.target=tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
+        self.selection.clear()
+        self.selected_cell=None
+        self.dirty=True
+        self.parent.voxel_title(self)
+        self.limit_camera()
         self.invalidate_model()
 
     def load_library(self):
@@ -606,7 +626,8 @@ class VoxelWindow(ttk.Frame):
         colors=list(dict.fromkeys(self.library['colors']+sorted(set(self.voxels.values()))+[self.edit_color]))
         rgba=[parse_hex_color(c) for c in colors]
         document=SimpleNamespace(palette={i:c for i,c in enumerate(rgba) if c and c[3]==255})
-        self.palette_panel.update_colors(document,parse_hex_color(self.edit_color))
+        if self.parent.active_voxel is self:
+            self.parent.palette_panel.update_colors(document,parse_hex_color(self.edit_color))
 
     def configure_grid(self):
         step=simpledialog.askinteger('Сетка','Шаг сетки (вокселей)',initialvalue=self.grid_step.get(),minvalue=1,maxvalue=128,parent=self)

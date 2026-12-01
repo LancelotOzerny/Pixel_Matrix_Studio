@@ -72,6 +72,13 @@ class FloatingToolPanel(tk.Canvas):
         # Canvas.lift raises drawing items, so explicitly raise the widget.
         tk.Misc.lift(self)
 
+    def detach(self):
+        if self._target is not None and self._target.winfo_exists() and self._resize_binding:
+            self._target.unbind('<Configure>', self._resize_binding)
+        self._target=None
+        self._resize_binding=None
+        self.place_forget()
+
     def _layout(self, event=None):
         width = self.content.winfo_reqwidth() + 16
         height = self.content.winfo_reqheight() + 31
@@ -105,6 +112,7 @@ class FloatingToolPanel(tk.Canvas):
             return
         self._position = (x, y)
         self.place(in_=self._target, x=x, y=y)
+        tk.Misc.lift(self)
 
     def _start_drag(self, event):
         self._drag_origin = (event.x_root, event.y_root, *self._position)
