@@ -1,7 +1,9 @@
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
-from .theme import RAISED, HOVER, ACCENT, BORDER, MUTED, TEXT
+from PIL import Image, ImageDraw, ImageTk
+
+from .theme import MUTED, RAISED, TEXT
 
 
 class ClosableNotebook(ttk.Notebook):
@@ -29,12 +31,14 @@ class ClosableNotebook(ttk.Notebook):
                 ]}),
             ]}),
         ])
-        style.configure("Studio.TNotebook.Tab", padding=(15, 8), background=RAISED,
-                        foreground=MUTED, bordercolor=BORDER)
-        style.map("Studio.TNotebook.Tab",
-                  background=[("selected", ACCENT), ("active", HOVER)],
-                  foreground=[("selected", "#ffffff"), ("active", TEXT)])
         super().__init__(master, style="Studio.TNotebook")
+        self.badges = {}
+        for mode in ('2D', '3D'):
+            badge = Image.new('RGBA', (25, 18))
+            draw = ImageDraw.Draw(badge)
+            draw.rounded_rectangle((0, 0, 24, 17), radius=4, fill=RAISED)
+            draw.text((12, 9), mode, anchor='mm', fill=TEXT)
+            self.badges[mode] = ImageTk.PhotoImage(badge, master=self)
         self.bind("<ButtonPress-1>", self._press_close)
         self.bind("<ButtonRelease-1>", self._release_close)
 

@@ -3,6 +3,7 @@ import math
 
 from .editor import BLACK, TRANSPARENT
 from .localization import tr
+from .theme import BORDER
 
 from PIL import Image, ImageTk
 
@@ -14,7 +15,8 @@ class PixelViewport(tk.Frame):
     CHECKER_DARK = "#34343E"
 
     def __init__(self, master: tk.Misc, background_color: str = "#FFF") -> None:
-        super().__init__(master, bg=background_color)
+        super().__init__(master, bg=background_color, highlightthickness=1,
+                         highlightbackground=BORDER, highlightcolor=BORDER)
         self.canvas = tk.Canvas(self, bg=background_color, highlightthickness=0, cursor="fleur")
         self.canvas.pack(fill="both", expand=True)
         self.editor = None

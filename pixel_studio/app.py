@@ -27,7 +27,8 @@ class PixelStudioApp(tk.Tk):
         super().__init__()
         apply_theme(self)
         self._set_window_icon()
-        self.geometry("1050x720")
+        self.geometry(f'{min(1440, int(self.winfo_screenwidth() * .94))}x'
+                      f'{min(880, int(self.winfo_screenheight() * .88))}')
         self.minsize(650, 400)
         self.active_tool = "pencil"
         self.current_color = BLACK
@@ -131,6 +132,13 @@ class PixelStudioApp(tk.Tk):
                 menu.add_cascade(label=tr('menu.language'), menu=language_menu)
             self.mode_menus.append(menu)
             button.configure(command=lambda b=button, m=menu, idx=len(self.mode_menus)-1: self.show_mode_menu(b,m,idx))
+        new_menu = self._popup_menu()
+        new_menu.add_command(label='2D', command=self.create_document)
+        new_menu.add_command(label='3D', command=self.open_voxel_mode)
+        new_button = ttk.Button(self.header, text='+', width=3, style='Toolbar.TButton')
+        new_button.configure(command=lambda: new_menu.tk_popup(
+            new_button.winfo_rootx(), new_button.winfo_rooty() + new_button.winfo_height()))
+        new_button.pack(side='left', padx=(12, 0))
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
@@ -198,7 +206,8 @@ class PixelStudioApp(tk.Tk):
                 messagebox.showerror('JSON',str(exc),parent=self)
                 return
         self.voxel_tabs[str(frame)]=frame
-        self.notebook.add(frame,text='3D · '+(path.name if path else 'Новый проект'))
+        self.notebook.add(frame, text=path.name if path else 'Новый проект',
+                          image=self.notebook.badges['3D'], compound='left')
         self.empty_viewport.pack_forget()
         self.notebook.pack(fill='both',expand=True)
         self.notebook.select(frame)
@@ -206,7 +215,7 @@ class PixelStudioApp(tk.Tk):
 
     def voxel_title(self,frame):
         if str(frame) in self.voxel_tabs:
-            self.notebook.tab(frame,text='3D · '+(frame.path.name if frame.path else 'Новый проект')+(' *' if frame.dirty else ''))
+            self.notebook.tab(frame,text=(frame.path.name if frame.path else 'Новый проект')+(' *' if frame.dirty else ''))
 
     def load_voxel_file(self):
         path=filedialog.askopenfilename(parent=self,filetypes=[('JSON','*.json')])
@@ -230,7 +239,7 @@ class PixelStudioApp(tk.Tk):
         for tool in self.tool_titles:
             self.tool_titles[tool] = tr(f'tools.{tool}')
         self._update_tooltips()
-        self.palette_panel.refresh_text()
+        self.palette_title.configure(text=tr('palette.title'))
         for _, viewport in self.tabs.values():
             viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
         self.empty_viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
@@ -442,18 +451,31 @@ class PixelStudioApp(tk.Tk):
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        panes = tk.PanedWindow(body, orient='horizontal', bg=BORDER, bd=0, sashwidth=5,
+        panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0, sashwidth=9,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
         panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
         self.editor_panes = panes
-        self._palette_width_initialized = False
+        self._palette_mode = None
+        self._palette_widths = {'2D': 200, '3D': 320}
         self._palette_width_adjustment = None
         self.workspace = ttk.Frame(panes)
-        self.palette_panel = PalettePanel(panes, self.select_color, self.add_palette_color,
+        self.palette_sidebar = ttk.Frame(panes)
+        self.inspector_bar = ttk.Frame(self.palette_sidebar)
+        self.inspector_bar.pack(fill='x', pady=(36, 7))
+        self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
+                                        style='Selected.Inspector.TButton', command=self._show_palette)
+        self.palette_title.pack(side='left', padx=(0, 3))
+        self.templates_button = ttk.Button(self.inspector_bar, text='Шаблоны', style='Inspector.TButton',
+                                           command=lambda: self.active_voxel.show_templates(self.templates_button))
+        self.properties_button = ttk.Button(self.inspector_bar, text='Свойства', style='Inspector.TButton',
+                                            command=self._show_inspector_properties)
+        self._shown_voxel = None
+        self.palette_panel = PalettePanel(self.palette_sidebar, self.select_color, self.add_palette_color,
                                           self.delete_palette_color, self.edit_palette_color,
                                           self.activate_eyedropper, self.choose_palette_color)
+        self.palette_panel.pack(fill='both', expand=True)
         panes.add(self.workspace, minsize=300)
-        panes.add(self.palette_panel, minsize=200, width=200)
+        panes.add(self.palette_sidebar, minsize=200, width=200)
         panes.bind('<Configure>', self._schedule_palette_width_limit, add='+')
         panes.bind('<B1-Motion>', self._schedule_palette_width_limit, add='+')
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
@@ -480,7 +502,19 @@ class PixelStudioApp(tk.Tk):
         self._update_tooltips()
         self.palette_panel.update_colors(None, self.current_color)
         self.status = tk.StringVar(value=tr('status.empty'))
-        ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
+        status_bar = ttk.Frame(container, style='Panel.TFrame')
+        status_bar.pack(fill='x')
+        self.status_label = ttk.Label(status_bar, textvariable=self.status, style='Status.TLabel')
+        self.status_label.pack(side='left', fill='x', expand=True)
+        self.zoom_controls = ttk.Frame(status_bar, style='Panel.TFrame')
+        self.zoom_label = ttk.Label(self.zoom_controls, style='Status.TLabel', width=6, anchor='center')
+        self.zoom_label.pack(side='left')
+        ttk.Button(self.zoom_controls, text='−', width=2, style='Toolbar.TButton',
+                   command=lambda: self.active_voxel.scale(1 / 1.12)).pack(side='left')
+        self.zoom_scale = ttk.Scale(self.zoom_controls, from_=-1.9, to=2.1, length=100)
+        self.zoom_scale.pack(side='left', padx=4)
+        ttk.Button(self.zoom_controls, text='+', width=2, style='Toolbar.TButton',
+                   command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
     def _schedule_palette_width_limit(self, event=None):
         if self._palette_width_adjustment is None:
@@ -489,13 +523,38 @@ class PixelStudioApp(tk.Tk):
     def _limit_palette_width(self):
         self._palette_width_adjustment = None
         panes = self.editor_panes
-        if panes.winfo_width() <= 1 or not self.palette_panel.winfo_exists():
+        if panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
             return
-        maximum = min(300, max(200, panes.winfo_width() - 300))
-        current = self.palette_panel.winfo_width()
-        target = 200 if not self._palette_width_initialized else min(max(current, 200), maximum)
-        self._palette_width_initialized = True
-        panes.sash_place(0, max(300, panes.winfo_width() - target), 0)
+        mode = '3D' if self.active_voxel else '2D'
+        sash = int(panes.cget('sashwidth'))
+        maximum = min(360 if mode == '3D' else 300, max(200, panes.winfo_width() - 300 - sash))
+        current = self.palette_sidebar.winfo_width()
+        if mode != self._palette_mode:
+            if self._palette_mode is not None:
+                self._palette_widths[self._palette_mode] = current
+            current = self._palette_widths[mode]
+        self._palette_mode = mode
+        target = min(max(current, 200), maximum)
+        panes.sash_place(0, panes.winfo_width() - target - sash, 0)
+
+    def _show_palette(self):
+        voxel = self._shown_voxel
+        if voxel is None:
+            self.palette_panel.pack(fill='both', expand=True)
+        else:
+            voxel.layer_card.pack_forget()
+            self.palette_panel.pack(fill='x', before=voxel.inspector)
+        self.palette_title.configure(style='Selected.Inspector.TButton')
+        self.properties_button.configure(style='Inspector.TButton')
+
+    def _show_inspector_properties(self):
+        voxel = self.active_voxel
+        if voxel is None:
+            return
+        self.palette_panel.pack_forget()
+        voxel.layer_card.pack(fill='x', before=voxel.inspector)
+        self.palette_title.configure(style='Inspector.TButton')
+        self.properties_button.configure(style='Selected.Inspector.TButton')
 
     def _make_settings_ui(self) -> None:
         self.settings_window: tk.Toplevel | None = None
@@ -778,6 +837,29 @@ class PixelStudioApp(tk.Tk):
     def _tab_changed(self, event: tk.Event | None = None) -> None:
         panel=self.palette_panel
         voxel=self.active_voxel
+        if voxel is not self._shown_voxel:
+            self.palette_panel.pack_forget()
+            previous = self._shown_voxel
+            if previous is not None and previous.inspector.winfo_exists():
+                previous.inspector.pack_forget()
+                previous.layer_card.pack_forget()
+            self._shown_voxel = voxel
+            if voxel is not None:
+                self.templates_button.pack(side='left', padx=(0, 3))
+                self.properties_button.pack(side='left')
+                voxel.inspector.pack(fill='x')
+                self.zoom_controls.pack(side='right', padx=(0, 10), before=self.status_label)
+                self.zoom_label.configure(textvariable=voxel.zoom_percent)
+                self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
+            else:
+                self.templates_button.pack_forget()
+                self.properties_button.pack_forget()
+                self.zoom_controls.pack_forget()
+                self.zoom_scale.configure(command='', variable='')
+                self.zoom_label.configure(textvariable='', text='')
+            self._show_palette()
+            self._schedule_palette_width_limit()
+        self.status_label.configure(textvariable=voxel.status if voxel else self.status)
         if voxel:
             self.tool_panel.detach()
             panel.include_transparent=False
@@ -790,7 +872,6 @@ class PixelStudioApp(tk.Tk):
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
             voxel.canvas.focus_set()
-            self.status.set('3D')
             return
         panel.include_transparent=True
         panel.on_select=self.select_color
@@ -1005,7 +1086,8 @@ class PixelStudioApp(tk.Tk):
         viewport.on_selection_menu = lambda event: self.show_selection_menu(viewport, event)
         viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
         self.tabs[str(viewport)] = (document, viewport)
-        self.notebook.add(viewport, text=document.source.name if document.source else document.name)
+        self.notebook.add(viewport, text=document.source.name if document.source else document.name,
+                          image=self.notebook.badges['2D'], compound='left')
         self.empty_viewport.pack_forget()
         self.notebook.pack(fill="both", expand=True)
         self.notebook.select(viewport)
