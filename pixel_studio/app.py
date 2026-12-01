@@ -1,4 +1,5 @@
 import tkinter as tk
+import json
 import random
 from dataclasses import replace
 from .editor import Editor, BLACK, TRANSPARENT
@@ -32,6 +33,7 @@ class PixelStudioApp(tk.Tk):
         self.current_color = BLACK
         self.selection_clipboard = None
         self._palette_color_target = None
+        self.voxel_tabs = {}
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
@@ -90,8 +92,7 @@ class PixelStudioApp(tk.Tk):
         self.file_menu_button = ttk.Button(self.header, text=tr('menu.file') + '  ▾', style='Toolbar.TButton',
                                            command=self._show_file_menu)
         self.file_menu_button.pack(side='left', padx=2, pady=9)
-        ttk.Button(self.header, text='3D', style='Toolbar.TButton',
-                   command=self.open_voxel_mode).pack(side='right', padx=8, pady=9)
+        self.mode_buttons=[]
 
         groups = [
             (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
@@ -109,6 +110,7 @@ class PixelStudioApp(tk.Tk):
         for title, items in groups:
             button = ttk.Button(self.header, text=title + '  ▾', style='Toolbar.TButton')
             button.pack(side='left', padx=2, pady=9)
+            self.mode_buttons.append(button)
             menu = self._popup_menu()
             for item in items:
                 label, action = item[:2]
@@ -132,7 +134,7 @@ class PixelStudioApp(tk.Tk):
             return
         self._shortcuts_bound = True
         self.bind_all('<Control-o>', lambda event: self.load_file())
-        self.bind_all('<Control-n>', lambda event: self.create_document())
+        self.bind_all('<Control-n>', lambda event: self.open_voxel_mode() if self.active_voxel else self.create_document())
         self.bind_all('<Control-w>', lambda event: self.close_tab())
         for sequence, action in {
             '<Control-s>': self.save_file,
@@ -147,13 +149,47 @@ class PixelStudioApp(tk.Tk):
             '<Return>': lambda: self.viewport.finish(),
             '<Escape>': lambda: self.viewport.finish(cancel=True),
         }.items():
-            self.bind(sequence, lambda event, action=action: self._shortcut(action))
+            self.bind(sequence, lambda event, action=action: self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action))
         self.bind('<KeyPress>', self._physical_shortcut)
         self.bind('<KeyPress>', self._hotkey_pressed, add='+')
 
-    def open_voxel_mode(self):
+    @property
+    def active_voxel(self):
+        return self.voxel_tabs.get(self.notebook.select()) if hasattr(self,'notebook') else None
+
+    def open_voxel_mode(self, path=None):
         from .voxel_ui import VoxelWindow
-        VoxelWindow(self)
+        if path:
+            path=Path(path).resolve()
+            for key,frame in self.voxel_tabs.items():
+                if frame.path and frame.path.resolve()==path:
+                    self.notebook.select(key)
+                    return
+        frame=VoxelWindow(self.notebook,self)
+        if path:
+            try:
+                frame.set_text(path.read_text(encoding='utf-8-sig'))
+                frame.path=path
+                self._add_recent_file(path)
+            except (OSError,ValueError) as exc:
+                frame.dispose()
+                messagebox.showerror('JSON',str(exc),parent=self)
+                return
+        self.voxel_tabs[str(frame)]=frame
+        self.notebook.add(frame,text='3D · '+(path.name if path else 'Новый проект'))
+        self.empty_viewport.pack_forget()
+        self.notebook.pack(fill='both',expand=True)
+        self.notebook.select(frame)
+        self._tab_changed()
+
+    def voxel_title(self,frame):
+        if str(frame) in self.voxel_tabs:
+            self.notebook.tab(frame,text='3D · '+(frame.path.name if frame.path else 'Новый проект')+(' *' if frame.dirty else ''))
+
+    def load_voxel_file(self):
+        path=filedialog.askopenfilename(parent=self,filetypes=[('JSON','*.json')])
+        if path:
+            self.open_voxel_mode(path)
 
     def _popup_menu(self):
         return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
@@ -184,15 +220,23 @@ class PixelStudioApp(tk.Tk):
     def _show_file_menu(self):
         self._populate_recent_menu()
         self.file_menu.delete(0, 'end')
-        self.file_menu.add_command(label=tr('menu.new'), command=self.create_document)
         self.file_menu.add_command(label=tr('menu.open'), command=self.load_file)
         self.file_menu.add_cascade(label=tr('menu.recent'), menu=self.recent_menu)
+        for mode,create,load in [('2D',self.create_document,self.load_file),('3D',self.open_voxel_mode,self.load_voxel_file)]:
+            submenu=self._popup_menu()
+            submenu.add_command(label='Создать проект',command=create)
+            submenu.add_command(label='Открыть JSON',command=load)
+            self.file_menu.add_cascade(label=mode,menu=submenu)
         self.file_menu.add_separator()
         self.file_menu.add_command(label=tr('menu.save'), command=self.save_file)
         self.file_menu.add_command(label=tr('menu.save_as'),
                                    command=lambda: self.save_file(save_as=True))
         self.file_menu.add_separator()
-        self.file_menu.add_cascade(label=tr('menu.export_image'), menu=self.export_menu)
+        if self.active_voxel:
+            self.file_menu.add_command(label='Экспорт OBJ',command=self.active_voxel.export)
+        else:
+            self.file_menu.add_cascade(label=tr('menu.export_image'), menu=self.export_menu)
+        self.file_menu.add_command(label='Закрыть проект',command=self.close_tab)
         self.file_menu.add_separator()
         self.file_menu.add_command(label=tr('menu.exit'), command=self.request_exit)
         self.file_menu.tk_popup(self.file_menu_button.winfo_rootx(),
@@ -290,6 +334,8 @@ class PixelStudioApp(tk.Tk):
             self.recent_menu.add_command(label=label, command=lambda path=path: self.open_recent(path))
 
     def _physical_shortcut(self, event):
+        if self.active_voxel:
+            return None
         # Windows virtual key codes remain stable under Russian keyboard layouts.
         if sys.platform != 'win32' or not event.state & 4:
             return None
@@ -331,6 +377,8 @@ class PixelStudioApp(tk.Tk):
         return ('CTRL+' if event.state & 4 else '') + key
 
     def _hotkey_pressed(self, event):
+        if self.active_voxel:
+            return self.active_voxel.dispatch_key(event)
         if event.widget.winfo_class() in {'Entry', 'TEntry', 'Spinbox', 'TSpinbox'}:
             return None
         hotkey = self._event_hotkey(event)
@@ -706,6 +754,20 @@ class PixelStudioApp(tk.Tk):
             pass
 
     def _tab_changed(self, event: tk.Event | None = None) -> None:
+        if self.active_voxel:
+            self.tool_panel.place_forget()
+            self.palette_panel.pack_forget()
+            if str(self.palette_panel) in self.editor_panes.panes():
+                self.editor_panes.forget(self.palette_panel)
+            for button in self.mode_buttons:
+                button.configure(state='disabled')
+            self.active_voxel.canvas.focus_set()
+            self.status.set('3D')
+            return
+        if str(self.palette_panel) not in self.editor_panes.panes():
+            self.editor_panes.add(self.palette_panel,minsize=200,width=200)
+        for button in self.mode_buttons:
+            button.configure(state='normal')
         self.tool_panel.attach(self.viewport.canvas)
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
@@ -717,6 +779,18 @@ class PixelStudioApp(tk.Tk):
 
     def close_tab(self, tab_id: str | None = None) -> None:
         selected = tab_id if tab_id is not None else self.notebook.select()
+        voxel=self.voxel_tabs.get(selected)
+        if voxel is not None:
+            if not voxel.confirm():
+                return
+            self.voxel_tabs.pop(selected)
+            self.notebook.forget(selected)
+            voxel.dispose()
+            if not self.tabs and not self.voxel_tabs:
+                self.notebook.pack_forget()
+                self.empty_viewport.pack(fill='both',expand=True)
+            self._tab_changed()
+            return
         tab = self.tabs.get(selected)
         if tab is not None:
             tab[1].finish()
@@ -727,7 +801,7 @@ class PixelStudioApp(tk.Tk):
             return
         self.notebook.forget(selected)
         tab[1].destroy()
-        if not self.tabs:
+        if not self.tabs and not self.voxel_tabs:
             self.notebook.pack_forget()
             self.empty_viewport.pack(fill="both", expand=True)
         self._tab_changed()
@@ -869,6 +943,10 @@ class PixelStudioApp(tk.Tk):
     def open_file(self, path: str | Path) -> None:
         try:
             path = Path(path).resolve()
+            raw=json.loads(path.read_text(encoding='utf-8-sig'))
+            if isinstance(raw,dict) and (raw.get('mode')=='voxel' or ('layers' in raw and isinstance(raw.get('size'),list) and len(raw['size'])==3)):
+                self.open_voxel_mode(path)
+                return
             for tab_id, (opened_document, _) in self.tabs.items():
                 if opened_document.source and opened_document.source.resolve() == path:
                     self._add_recent_file(path)
@@ -1027,7 +1105,10 @@ class PixelStudioApp(tk.Tk):
             viewport.refresh()
 
     def save_file(self, save_as=False, tab_id=None):
-        tab = self.tabs.get(tab_id or self.notebook.select())
+        key=tab_id or self.notebook.select()
+        if key in self.voxel_tabs:
+            return self.voxel_tabs[key].save(save_as)
+        tab = self.tabs.get(key)
         if tab is None:
             return False
         _, viewport = tab
@@ -1070,6 +1151,9 @@ class PixelStudioApp(tk.Tk):
         return not answer or self.save_file(tab_id=tab_id)
 
     def request_exit(self):
+        for frame in list(self.voxel_tabs.values()):
+            if not frame.confirm():
+                return
         for key, (_, viewport) in list(self.tabs.items()):
             viewport.finish()
             if not self._confirm_close(key):

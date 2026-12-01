@@ -17,12 +17,9 @@ from .tool_panel import ToolIconButton
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
-class VoxelWindow(tk.Toplevel):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.title('Pixel Matrix Studio — 3D')
-        self.geometry('1100x720')
-        self.minsize(650,400)
+class VoxelWindow(ttk.Frame):
+    def __init__(self, master, parent):
+        super().__init__(master)
         self.parent = parent
         self.path = None
         self.size = (1,1,1)
@@ -65,21 +62,6 @@ class VoxelWindow(tk.Toplevel):
         self._right_moved=False
         bar = ttk.Frame(self)
         bar.pack(fill='x', padx=8, pady=8)
-        ttk.Button(bar,text='2D',command=self.close).pack(side='left',padx=3)
-        file_button=ttk.Menubutton(bar,text='Файл')
-        file_menu=tk.Menu(file_button,tearoff=False)
-        file_button.configure(menu=file_menu)
-        file_button.pack(side='left',padx=3)
-        file_menu.add_command(label='Создать файл',command=self.new,accelerator='Ctrl+N')
-        file_menu.add_command(label='Сохранить файл',command=self.save,accelerator='Ctrl+S')
-        file_menu.add_command(label='Сохранить как',command=lambda:self.save(True))
-        file_menu.add_command(label='Открыть JSON',command=self.open_json,accelerator='Ctrl+O')
-        file_menu.add_command(label='Закрыть JSON',command=self.new)
-        self.recent_menu=tk.Menu(file_menu,tearoff=False)
-        file_menu.add_cascade(label='Недавнее',menu=self.recent_menu)
-        file_menu.add_separator()
-        file_menu.add_command(label='Выход',command=self.exit_app)
-        self.refresh_recent()
         ttk.Button(bar,text='Экспорт OBJ',command=self.export).pack(side='left',padx=3)
         ttk.Label(bar,text='Слой Z:').pack(side='left',padx=(12,3))
         self.layers = ttk.Combobox(bar,textvariable=self.layer,state='readonly',width=7)
@@ -142,17 +124,31 @@ class VoxelWindow(tk.Toplevel):
         self.canvas.bind('<Button-4>',lambda e:self.scale(1.12))
         self.canvas.bind('<Button-5>',lambda e:self.scale(1/1.12))
 
-        self.protocol('WM_DELETE_WINDOW',self.close)
-        for key,action in [('<Control-o>',self.open_json),('<Control-n>',self.new),('<Control-w>',self.new),('<Control-s>',self.save),('<Control-c>',self.copy_voxel),('<Control-v>',self.paste_voxel),('<Control-Shift-S>',lambda:self.save(True))]:
-            self.bind(key,lambda e,a=action:(a(),'break')[1])
-        for tool,key in TOOL_KEYS.items():
-            for char in (key.lower(),key.upper()):
-                self.bind('<KeyPress-'+char+'>',lambda e,t=tool:self.tool_shortcut(e,t))
-        for index,height in enumerate(('1','0.75','0.5','0.25'),1):
-            self.bind('<KeyPress-'+str(index)+'>',lambda e,h=height:self.height_shortcut(e,h))
-        self.bind('<Escape>',self.cancel_preview)
+        self.stroke_seen=set()
+        self.stroke_active=False
+        self.world_offset=(0,0,0)
         self.set_text(EXAMPLE)
-        parent.withdraw()
+
+    def dispatch_key(self,e):
+        if e.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
+            return None
+        key=e.keysym.lower()
+        if sys.platform=='win32' and 65<=e.keycode<=90:
+            key=chr(e.keycode).lower()
+        if e.state & 4:
+            actions={'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
+                     'o':self.parent.load_file,'n':self.parent.open_voxel_mode,'w':self.parent.close_tab}
+            if key in actions:
+                actions[key]()
+            return 'break'
+        if key=='escape':
+            return self.cancel_preview()
+        if key in '1234' and len(key)==1:
+            return self.height_shortcut(e,('1','0.75','0.5','0.25')[int(key)-1])
+        for tool,shortcut in TOOL_KEYS.items():
+            if key==shortcut.lower():
+                return self.tool_shortcut(e,tool)
+        return 'break'
 
     def confirm(self):
         if not self.dirty:
@@ -160,41 +156,14 @@ class VoxelWindow(tk.Toplevel):
         ans=messagebox.askyesnocancel('3D','Сохранить изменения JSON?',parent=self)
         return False if ans is None else self.save() if ans else True
 
-    def close(self):
-        if self.confirm():
-            if self._pending_draw is not None:
-                self.after_cancel(self._pending_draw)
-                self._pending_draw=None
-            self.parent.deiconify()
-            self.destroy()
-
-    def exit_app(self):
-        if not self.confirm():
-            return
-        self.parent.request_exit()
-
-    def new(self):
-        if self.confirm():
-            self.path=None
-            self.set_text(EXAMPLE)
-
-    def refresh_recent(self):
-        self.recent_menu.delete(0,'end')
-        if not self._recent:
-            self.recent_menu.add_command(label='Нет файлов',state='disabled')
-        for path in self._recent:
-            self.recent_menu.add_command(label=str(path),command=lambda p=path:self.open_json(p))
+    def dispose(self):
+        if self._pending_draw is not None:
+            self.after_cancel(self._pending_draw)
+            self._pending_draw=None
+        self.destroy()
 
     def remember(self,path):
-        path=str(Path(path).resolve())
-        self._recent=[path]+[p for p in self._recent if str(p)!=path]
-        self._recent=self._recent[:10]
-        self.refresh_recent()
-        try:
-            self.parent.settings=replace(self.parent.settings,recent_files=tuple(self._recent))
-            self.parent.settings_store.save(self.parent.settings)
-        except (OSError,ValueError,TypeError):
-            pass
+        self.parent._add_recent_file(Path(path))
 
     def set_text(self,raw):
         size,vox=parse_voxels(raw)
@@ -202,25 +171,13 @@ class VoxelWindow(tk.Toplevel):
             raise ValueError('Модель должна содержать хотя бы один воксель')
         self.size,self.voxels=normalize_model(vox)
         self.dirty=False
+        self.world_offset=(0,0,0)
         self.selected_cell=None
         self.selection.clear()
         self.pointer=None
         self.layer.set('Все')
         self.reset_view()
         self.invalidate_model()
-
-    def open_json(self,path=None):
-        if not self.confirm():
-            return
-        if path is None:
-            path=filedialog.askopenfilename(parent=self,filetypes=[('JSON','*.json')])
-        if path:
-            try:
-                self.set_text(Path(path).read_text(encoding='utf-8-sig'))
-                self.path=Path(path)
-                self.remember(path)
-            except (OSError,ValueError) as e:
-                messagebox.showerror('JSON',str(e),parent=self)
 
     def invalidate_model(self):
         self._faces=None
@@ -249,6 +206,7 @@ class VoxelWindow(tk.Toplevel):
         self.path=path
         self.dirty=False
         self.remember(path)
+        self.parent.voxel_title(self)
         return True
 
     def export(self):
@@ -262,7 +220,22 @@ class VoxelWindow(tk.Toplevel):
     def move_view(self,dx,dy):
         self.pan_x+=dx
         self.pan_y+=dy
+        self.limit_camera()
         self.schedule_draw()
+
+    def limit_camera(self):
+        # Keep a generous four-model-width workspace, without resetting orbit.
+        radius=max(1,math.sqrt(sum(n*n for n in self.size))/2)
+        self.target=tuple(max(-1.5*n,min(2.5*n,self.target[i])) for i,n in enumerate(self.size))
+        reach=math.sqrt(sum(max(abs(self.target[i]),abs(self.size[i]-self.target[i]))**2 for i in range(3)))
+        old=self.camera_distance
+        self.camera_distance=max(old,reach+radius*0.35+0.1)
+        if self.camera_distance>old:
+            self.zoom=min(8,self.zoom*self.camera_distance/old)
+        self.camera_distance=min(self.camera_distance,max(radius*8,reach+radius))
+        if hasattr(self,'canvas'):
+            self.pan_x=max(-self.canvas.winfo_width()*2,min(self.canvas.winfo_width()*2,self.pan_x))
+            self.pan_y=max(-self.canvas.winfo_height()*2,min(self.canvas.winfo_height()*2,self.pan_y))
 
     def reset_view(self):
         self.pan_x=self.pan_y=0
@@ -280,6 +253,8 @@ class VoxelWindow(tk.Toplevel):
         elif tool=='orbit':
             self.start_drag(e)
         else:
+            self.stroke_seen.clear()
+            self.stroke_active=tool in ('1','0.75','0.5','0.25','erase','paint')
             self.edit_3d(e)
 
     def left_motion(self,e):
@@ -289,8 +264,12 @@ class VoxelWindow(tk.Toplevel):
             self.move_view(e.x-x,e.y-y)
         elif self.edit_tool.get()=='orbit' and self._dragging:
             self.drag(e)
+        elif self.stroke_active:
+            self.edit_3d(e)
 
     def left_release(self,e):
+        self.stroke_active=False
+        self.stroke_seen.clear()
         if self._panning or self.edit_tool.get()=='orbit':
             self._panning=False
             self.end_drag(e)
@@ -428,6 +407,16 @@ class VoxelWindow(tk.Toplevel):
             except ValueError as exc:
                 self.status.set(str(exc))
             return
+        if self.stroke_active:
+            cell,normal=hit
+            world=tuple(cell[i]+self.world_offset[i] for i in range(3))
+            key=world
+            if key in self.stroke_seen:
+                return
+            self.stroke_seen.add(key)
+            tool=self.edit_tool.get()
+            if tool not in ('erase','paint'):
+                self.stroke_seen.add(tuple(world[i]+normal[i] for i in range(3)))
         self.apply_at(hit,self.edit_tool.get(),self.edit_color)
 
     def apply_at(self,hit,tool,color):
@@ -445,10 +434,13 @@ class VoxelWindow(tk.Toplevel):
 
     def commit_edit(self,result):
         self.size,self.voxels,shift=result
+        self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
+        self.limit_camera()
         self.selected_cell=None
         self.selection.clear()
         self.dirty=True
+        self.parent.voxel_title(self)
         self.layer.set('Все')
         self.invalidate_model()
 
@@ -544,19 +536,43 @@ class VoxelWindow(tk.Toplevel):
         self.schedule_draw()
 
     def create_template(self):
-        group=simpledialog.askstring('Шаблон','Группа',parent=self)
-        if not group or not group.strip():
-            return
-        name=simpledialog.askstring('Шаблон','Название',parent=self)
-        if not name or not name.strip():
-            return
-        group,name=group.strip(),name.strip()
-        templates=self.library['templates'].setdefault(group,{})
-        if name in templates and not messagebox.askyesno('Шаблон','Заменить существующий шаблон?',parent=self):
-            return
-        templates[name]=make_template(self.voxels,self.selection)
-        self.save_library()
-        self.status.set('Шаблон сохранён: '+group+' / '+name)
+        dialog=tk.Toplevel(self)
+        dialog.title('Сохранить шаблон')
+        dialog.transient(self.winfo_toplevel())
+        dialog.resizable(False,False)
+        form=ttk.Frame(dialog,padding=20)
+        form.pack(fill='both',expand=True)
+        ttk.Label(form,text='Сохранение шаблона',style='Section.TLabel').pack(anchor='w',pady=(0,12))
+        ttk.Label(form,text=f'Выбрано вокселей: {len(self.selection)}').pack(anchor='w')
+        group=tk.StringVar(master=dialog)
+        name=tk.StringVar(master=dialog)
+        ttk.Label(form,text='Группа — новая или существующая').pack(anchor='w',pady=(12,3))
+        groups=ttk.Combobox(form,textvariable=group,values=sorted(self.library['templates']),width=34)
+        groups.pack(fill='x')
+        ttk.Label(form,text='Название — новое или существующее').pack(anchor='w',pady=(12,3))
+        names=ttk.Combobox(form,textvariable=name,width=34)
+        names.pack(fill='x')
+        def update_names(*args):
+            names.configure(values=sorted(self.library['templates'].get(group.get().strip(),{})))
+        group.trace_add('write',update_names)
+        def save():
+            g,n=group.get().strip(),name.get().strip()
+            if not g or not n:
+                messagebox.showwarning('Шаблон','Укажите группу и название',parent=dialog)
+                return
+            items=self.library['templates'].setdefault(g,{})
+            if n in items and not messagebox.askyesno('Шаблон','Заменить существующий шаблон?',parent=dialog):
+                return
+            items[n]=make_template(self.voxels,self.selection)
+            self.save_library()
+            self.status.set('Шаблон сохранён: '+g+' / '+n)
+            dialog.destroy()
+        footer=ttk.Frame(form)
+        footer.pack(fill='x',pady=(18,0))
+        ttk.Button(footer,text='Отмена',command=dialog.destroy).pack(side='right')
+        ttk.Button(footer,text='Сохранить',style='Accent.TButton',command=save).pack(side='right',padx=6)
+        dialog.grab_set()
+        groups.focus_set()
 
     def show_templates(self):
         menu=tk.Menu(self,tearoff=False)
@@ -597,6 +613,7 @@ class VoxelWindow(tk.Toplevel):
 
     def scale(self,factor):
         self.zoom=max(0.15,min(8,self.zoom*factor))
+        self.limit_camera()
         self.schedule_draw()
 
     def schedule_draw(self):
@@ -740,26 +757,19 @@ class VoxelWindow(tk.Toplevel):
                 image=Image.blend(image,overlay,0.48)
                 hint=' | Шаблон: '+('ЛКМ — установить' if valid else 'пересечение или превышение размера')
             else:
-                axis=next(i for i,v in enumerate(normal) if v)
+                x,y,z=cell
                 height=self.voxels.heights.get(cell,4)/4
-                lo=list(cell)
-                hi=[cell[0]+1,cell[1]+1,cell[2]+height]
-                fixed=hi[axis] if normal[axis]>0 else lo[axis]
-                axes=[i for i in range(3) if i!=axis]
-                points=[]
-                for a0,b0 in ((0,0),(1,0),(1,1),(0,1)):
-                    p=list(lo)
-                    p[axis]=fixed
-                    p[axes[0]]=hi[axes[0]] if a0 else lo[axes[0]]
-                    p[axes[1]]=hi[axes[1]] if b0 else lo[axes[1]]
-                    points.append(tuple(p[i]-self.size[i]/2 for i in range(3)))
-                if all(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))< -0.01 for p in points):
+                vertices=[(x+i-w/2,y+j-d/2,z+k*height-h/2)
+                          for i in (0,1) for j in (0,1) for k in (0,1)]
+                if all(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))< -0.01 for p in vertices):
                     overlay=image.copy()
                     brush=ImageDraw.Draw(overlay)
-                    poly=[project(p) for p in points]
-                    brush.polygon(poly,fill='#ffffff')
-                    brush.line(poly+[poly[0]],fill='#ffffff',width=1)
-                    image=Image.blend(image,overlay,0.17)
+                    for i in range(8):
+                        for bit in (1,2,4):
+                            j=i^bit
+                            if i<j:
+                                brush.line([project(vertices[i]),project(vertices[j])],fill='white',width=2)
+                    image=Image.blend(image,overlay,0.35)
         if quality!=1:
             image=image.resize((cw,ch),Image.Resampling.NEAREST)
         self._image=ImageTk.PhotoImage(image,master=self.canvas)
