@@ -547,7 +547,8 @@ class PixelStudioApp(tk.Tk):
             return
         mode = '3D' if self.active_voxel else '2D'
         sash = int(panes.cget('sashwidth'))
-        maximum = min(360 if mode == '3D' else 300, max(200, panes.winfo_width() - 300 - sash))
+        minimum_workspace = 330 if mode == '3D' else 300
+        maximum = max(200, panes.winfo_width() - minimum_workspace - sash)
         current = self.palette_sidebar.winfo_width()
         if mode != self._palette_mode:
             if self._palette_mode is not None:
