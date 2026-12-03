@@ -32,6 +32,9 @@ class VoxelWindow(ttk.Frame):
         self.scene_objects = []
         self.group_visibility = [True, True]
         self.group_names = ['Окружение', 'Персонажи']
+        self.group_parents = [None, None]
+        self.scene_mode = tk.StringVar(master=self, value='Обычный режим')
+        self.object_drag = None
         self.selected_group = None
         self.active_object = None
         self.angle = 0.65
@@ -95,6 +98,7 @@ class VoxelWindow(ttk.Frame):
         grid_button.pack(side='left')
         Tooltip(grid_button, 'Настройки сетки')
         ttk.Button(bar, text='⛶', width=3, command=self.reset_view).pack(side='left', padx=(5, 0))
+        ttk.Button(bar, textvariable=self.scene_mode, command=self.toggle_scene_mode).pack(side='left', padx=8)
         self._make_inspector(parent.palette_controls)
         self.scene_panes = tk.PanedWindow(self, orient='horizontal', bg=BORDER,
                                           bd=0, sashwidth=7, sashrelief='flat')
@@ -161,6 +165,9 @@ class VoxelWindow(ttk.Frame):
         self.world_offset=(0,0,0)
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
+        self.update_scene_mode_tools()
+        for widget in (self.canvas, self.hierarchy_tree):
+            widget.bind('<Tab>', lambda event: self.toggle_scene_mode())
 
     def _make_inspector(self, sidebar):
         self.layer_card = ttk.Frame(sidebar, style='Card.TFrame', padding=10)
@@ -241,18 +248,27 @@ class VoxelWindow(ttk.Frame):
         visible_rows = []
         row_height = 30
 
+        drag_source = None
+        drag_start = None
+        drag_target = None
         def redraw(event=None):
             tree.delete('all')
             visible_rows.clear()
-            for group_index, name in enumerate(self.group_names):
-                visible_rows.append((group_index, None, name))
+            def append_group(group_index, depth):
+                visible_rows.append((group_index, None, self.group_names[group_index], depth))
                 if group_index in expanded:
-                    visible_rows.extend((group_index, index, obj['name'])
+                    for child, parent in enumerate(self.group_parents):
+                        if parent == group_index:
+                            append_group(child, depth + 1)
+                    visible_rows.extend((group_index, index, obj['name'], depth + 1)
                                         for index, obj in enumerate(self.scene_objects)
                                         if obj['group'] == group_index)
+            for group_index, parent in enumerate(self.group_parents):
+                if parent is None:
+                    append_group(group_index, 0)
             width = max(1, tree.winfo_width())
             tree.configure(scrollregion=(0, 0, width, len(visible_rows) * row_height))
-            for index, (group_index, child_index, name) in enumerate(visible_rows):
+            for index, (group_index, child_index, name, depth) in enumerate(visible_rows):
                 y = index * row_height
                 cy = y + row_height // 2
                 is_group = child_index is None
@@ -260,15 +276,19 @@ class VoxelWindow(ttk.Frame):
                         not is_group and self.selected_group is None and child_index == self.active_object):
                     tree.create_rectangle(1, y + 1, width - 2, y + row_height - 1,
                                           fill='#3c2b1d', outline=ACCENT_HOVER)
+                indent = depth * 20
+                if is_group and drag_target == group_index:
+                    tree.create_rectangle(1, y + 1, width - 2, y + row_height - 1, outline=ACCENT_HOVER, width=2)
                 if is_group:
                     if group_index in expanded:
                         points = (7, cy - 3, 15, cy - 3, 11, cy + 2)
                     else:
                         points = (8, cy - 4, 8, cy + 4, 13, cy)
+                    points = tuple(value + indent if i % 2 == 0 else value for i, value in enumerate(points))
                     tree.create_polygon(*points, fill=TEXT, outline='')
-                icon_x = 29 if is_group else 49
+                icon_x = 29 + indent
                 tree.create_image(icon_x, cy, image=folder_icon if is_group else object_icon)
-                visible = (self.group_visibility[group_index] if is_group
+                visible = (self.group_is_visible(group_index) if is_group
                            else self.object_is_visible(child_index))
                 own_visible = (self.group_visibility[group_index] if is_group
                                else self.scene_objects[child_index].get('visible', True))
@@ -277,14 +297,16 @@ class VoxelWindow(ttk.Frame):
                 tree.create_image(width - 15, cy, image=eye_icon if own_visible else eye_off_icon)
 
         def select_row(event):
+            nonlocal drag_source, drag_start, drag_target
+            drag_source = drag_start = drag_target = None
             tree.focus_set()
             index = int(tree.canvasy(event.y)) // row_height
             if index >= len(visible_rows):
                 return
-            group_index, child_index, _ = visible_rows[index]
+            group_index, child_index, _, depth = visible_rows[index]
             if event.x >= tree.winfo_width() - 30:
                 self.toggle_scene_visibility(group_index, child_index)
-            elif child_index is None and event.x <= 20:
+            elif child_index is None and event.x <= 20 + depth * 20:
                 if group_index in expanded:
                     expanded.remove(group_index)
                 else:
@@ -293,6 +315,26 @@ class VoxelWindow(ttk.Frame):
                 self.activate_scene_object(child_index)
             else:
                 self.select_scene_group(group_index)
+            if event.x < tree.winfo_width() - 30 and not (child_index is None and event.x <= 20 + depth * 20):
+                drag_source = ('group', group_index) if child_index is None else ('object', child_index)
+                drag_start = (event.x, event.y)
+            redraw()
+
+        def drag_row(event):
+            nonlocal drag_target
+            if drag_source is None or abs(event.x - drag_start[0]) + abs(event.y - drag_start[1]) < 6:
+                return
+            index = int(tree.canvasy(event.y)) // row_height
+            drag_target = visible_rows[index][0] if 0 <= index < len(visible_rows) else None
+            redraw()
+
+        def drop_row(event):
+            nonlocal drag_source, drag_start, drag_target
+            if drag_source is not None and abs(event.x - drag_start[0]) + abs(event.y - drag_start[1]) >= 6:
+                index = int(tree.canvasy(event.y)) // row_height
+                target = visible_rows[index][0] if 0 <= index < len(visible_rows) else None
+                self.reparent_scene_node(drag_source, target)
+            drag_source = drag_start = drag_target = None
             redraw()
 
         menu = tk.Menu(tree, tearoff=False)
@@ -300,7 +342,7 @@ class VoxelWindow(ttk.Frame):
             tree.focus_set()
             index = int(tree.canvasy(event.y)) // row_height
             if index < len(visible_rows):
-                group, child, _ = visible_rows[index]
+                group, child, _, _ = visible_rows[index]
                 if child is None:
                     self.select_scene_group(group)
                 else:
@@ -313,6 +355,7 @@ class VoxelWindow(ttk.Frame):
                 self.create_scene_object(group)
                 redraw()
             menu.add_command(label='Создать объект', command=create)
+            menu.add_command(label='Создать группу', command=lambda: self.create_scene_group(group))
             menu.add_separator()
             state = 'normal' if self.hierarchy_selection() is not None else 'disabled'
             menu.add_command(label='Дублировать', accelerator='Ctrl+D', command=self.duplicate_scene_node, state=state)
@@ -328,6 +371,8 @@ class VoxelWindow(ttk.Frame):
 
         tree.bind('<Configure>', redraw)
         tree.bind('<Button-1>', select_row)
+        tree.bind('<B1-Motion>', drag_row)
+        tree.bind('<ButtonRelease-1>', drop_row)
         tree.bind('<Button-3>', context_menu)
         tree.bind('<MouseWheel>', lambda e: tree.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
         tree.bind('<Button-4>', lambda e: tree.yview_scroll(-1, 'units'))
@@ -340,7 +385,7 @@ class VoxelWindow(ttk.Frame):
         if index is None:
             return False
         obj = self.scene_objects[index]
-        return self.group_visibility[obj['group']] and obj.get('visible', True)
+        return self.group_is_visible(obj['group']) and obj.get('visible', True)
 
     def toggle_scene_visibility(self, group, index=None):
         if index is None:
@@ -398,8 +443,9 @@ class VoxelWindow(ttk.Frame):
         self.dirty = True
         self.parent.voxel_title(self)
 
-    def add_scene_group(self, name, visible=True):
+    def add_scene_group(self, name, visible=True, parent=None):
         self.group_names.append(name)
+        self.group_parents.append(parent)
         self.group_visibility.append(visible)
         index = len(self.group_names) - 1
         self.expanded_groups.add(index)
@@ -428,7 +474,8 @@ class VoxelWindow(ttk.Frame):
             return None
         kind, index = selection
         if kind == 'group':
-            objects = [obj for obj in self.scene_objects if obj['group'] == index]
+            descendants = self.group_descendants(index)
+            objects = [obj for obj in self.scene_objects if obj['group'] in descendants]
             name = self.group_names[index]
             visible = self.group_visibility[index]
         else:
@@ -437,7 +484,9 @@ class VoxelWindow(ttk.Frame):
             visible = objects[0].get('visible', True)
         copies = [deepcopy({k: v for k, v in obj.items() if k not in ('undo', 'redo')})
                   for obj in objects]
-        return dict(kind=kind, name=name, visible=visible, objects=copies)
+        groups = [] if kind == 'object' else [(g, self.group_names[g], self.group_visibility[g], self.group_parents[g]) for g in sorted(descendants)]
+        return dict(kind=kind, name=name, visible=visible, objects=copies, groups=groups,
+                    root=index if kind == 'group' else None)
 
     def copy_scene_node(self):
         snapshot = self.scene_node_snapshot()
@@ -458,7 +507,19 @@ class VoxelWindow(ttk.Frame):
         self.store_scene_object()
         objects = deepcopy(snapshot['objects'])
         if snapshot['kind'] == 'group':
-            group = self.add_scene_group(snapshot['name'] + ' — копия', snapshot['visible'])
+            selection = self.hierarchy_selection()
+            parent = selection[1] if selection and selection[0] == 'group' else None
+            if selection and selection[0] == 'group' and snapshot['root'] == selection[1]:
+                parent = self.group_parents[parent]
+            group = self.add_scene_group(snapshot['name'] + ' — копия', snapshot['visible'], parent)
+            mapping = {snapshot['root']: group}
+            pending = [row for row in snapshot['groups'] if row[0] != snapshot['root']]
+            while pending:
+                for row in pending[:]:
+                    old, name, visible, old_parent = row
+                    if old_parent in mapping:
+                        mapping[old] = self.add_scene_group(name, visible, mapping[old_parent])
+                        pending.remove(row)
         else:
             selection = self.hierarchy_selection()
             group = (selection[1] if selection and selection[0] == 'group' else
@@ -468,7 +529,8 @@ class VoxelWindow(ttk.Frame):
         left = min((obj['offset'][0] for obj in objects), default=0)
         for obj in objects:
             x, y, z = obj['offset']
-            obj.update(group=group, offset=(x + right + 1 - left, y, z), undo=[], redo=[])
+            obj.update(group=mapping[obj['group']] if snapshot['kind'] == 'group' else group,
+                       offset=(x + right + 1 - left, y, z), undo=[], redo=[])
             if snapshot['kind'] == 'object':
                 obj['name'] += ' — копия'
             self.scene_objects.append(obj)
@@ -489,13 +551,16 @@ class VoxelWindow(ttk.Frame):
         self.store_scene_object()
         active = self.scene_objects[self.active_object] if self.active_object is not None else None
         if kind == 'group':
-            self.scene_objects = [obj for obj in self.scene_objects if obj['group'] != index]
+            removed = self.group_descendants(index)
+            keep = [g for g in range(len(self.group_names)) if g not in removed]
+            mapping = {old: new for new, old in enumerate(keep)}
+            self.scene_objects = [obj for obj in self.scene_objects if obj['group'] not in removed]
             for obj in self.scene_objects:
-                if obj['group'] > index:
-                    obj['group'] -= 1
-            self.group_names.pop(index)
-            self.group_visibility.pop(index)
-            expanded = {g - (g > index) for g in self.expanded_groups if g != index}
+                obj['group'] = mapping[obj['group']]
+            self.group_names = [self.group_names[g] for g in keep]
+            self.group_visibility = [self.group_visibility[g] for g in keep]
+            self.group_parents = [mapping.get(self.group_parents[g]) for g in keep]
+            expanded = {mapping[g] for g in self.expanded_groups if g in mapping}
             self.expanded_groups.clear()
             self.expanded_groups.update(expanded)
         else:
@@ -522,6 +587,135 @@ class VoxelWindow(ttk.Frame):
         self.invalidate_model()
         self.redraw_hierarchy()
 
+    def group_descendants(self, group):
+        result = {group}
+        pending = [group]
+        while pending:
+            parent = pending.pop()
+            for index, value in enumerate(self.group_parents):
+                if value == parent and index not in result:
+                    result.add(index)
+                    pending.append(index)
+        return result
+
+    def group_is_visible(self, group):
+        while group is not None:
+            if not self.group_visibility[group]:
+                return False
+            group = self.group_parents[group]
+        return True
+
+    def reparent_scene_node(self, source, target):
+        kind, index = source
+        if kind == 'group':
+            if target in self.group_descendants(index):
+                return
+            self.group_parents[index] = target
+        elif target is not None:
+            self.scene_objects[index]['group'] = target
+        else:
+            return
+        if target is not None:
+            self.expanded_groups.add(target)
+        self.scene_structure_changed()
+
+    def create_scene_group(self, parent):
+        name = simpledialog.askstring('Иерархия', 'Название группы:', parent=self)
+        if name and name.strip():
+            self.select_scene_group(self.add_scene_group(name.strip(), parent=parent))
+            self.scene_structure_changed()
+
+    def is_edit_mode(self):
+        return self.scene_mode.get() == 'Режим редактирования'
+
+    def toggle_scene_mode(self):
+        self.scene_mode.set('Обычный режим' if self.is_edit_mode() else 'Режим редактирования')
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.stroke_active = False
+        self.object_drag = None
+        self.update_scene_mode_tools()
+        self.invalidate_model()
+        return 'break'
+
+    def update_scene_mode_tools(self):
+        for name, button in self.tool_buttons.items():
+            if name in ('select', 'pan') or self.is_edit_mode():
+                button.pack(pady=1)
+            else:
+                button.pack_forget()
+
+    def selected_scene_indices(self):
+        if self.selected_group is not None:
+            groups = self.group_descendants(self.selected_group)
+            return [i for i, obj in enumerate(self.scene_objects) if obj['group'] in groups]
+        return [] if self.active_object is None else [self.active_object]
+
+    def move_scene_selection(self, delta):
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if not indices:
+            return
+        for index in indices:
+            obj = self.scene_objects[index]
+            obj['offset'] = tuple(obj['offset'][i] + delta[i] for i in range(3))
+        if self.active_object in indices:
+            self.world_offset = self.scene_objects[self.active_object]['offset']
+            self.target = tuple(self.target[i] - delta[i] for i in range(3))
+        self.scene_structure_changed()
+
+    def rotate_scene_selection(self):
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if not indices:
+            return
+        origin = self.scene_objects[indices[0]]['offset']
+        for index in indices:
+            obj = self.scene_objects[index]
+            w, d, h = obj['size']
+            rotated = VoxelMap()
+            for (x, y, z), color in obj['voxels'].items():
+                cell = (d - 1 - y, x, z)
+                rotated[cell] = color
+                if (x, y, z) in obj['voxels'].heights:
+                    rotated.heights[cell] = obj['voxels'].heights[x, y, z]
+            x, y, z = obj['offset']
+            obj.update(size=(d, w, h), voxels=rotated,
+                       offset=(origin[0] - (y - origin[1]) - d + 1,
+                               origin[1] + x - origin[0], z), undo=[], redo=[])
+        if self.active_object is not None:
+            obj = self.scene_objects[self.active_object]
+            self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+            self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
+        self.scene_structure_changed()
+
+    def pick_scene_object(self, x, y):
+        if self._render_camera is None:
+            return None
+        self.store_scene_object()
+        camera, right, down, view, focal, cw, ch, layer, px, py, ortho = self._render_camera
+        scale = focal if ortho is None else ortho
+        dx, dy = (x-cw/2-px)/scale, (y-ch/2-py)/scale
+        screen = tuple(dx*right[i]+dy*down[i] for i in range(3))
+        origin = tuple(camera[i]+self.size[i]/2+self.world_offset[i] for i in range(3))
+        if ortho is not None:
+            origin = tuple(origin[i]+screen[i] for i in range(3))
+        direction = tuple(-view[i]+(screen[i] if ortho is None else 0) for i in range(3))
+        candidates = []
+        for index, obj in enumerate(self.scene_objects):
+            if not self.object_is_visible(index):
+                continue
+            local = tuple(origin[i]-obj['offset'][i] for i in range(3))
+            hit = pick_voxel(obj['voxels'], local, direction, obj['size'])
+            if hit:
+                cell, normal = hit
+                axis = next(i for i, value in enumerate(normal) if value)
+                edge = cell[axis] + (obj['voxels'].heights.get(cell, 4)/4 if axis == 2 and normal[axis] > 0 else int(normal[axis] > 0))
+                distance = (edge-local[axis])/direction[axis] if direction[axis] else float('inf')
+                candidates.append((distance, index))
+        return min(candidates)[1] if candidates else None
+
     def scene_geometry(self):
         self.store_scene_object()
         result = VoxelMap()
@@ -540,7 +734,9 @@ class VoxelWindow(ttk.Frame):
         key=e.keysym.lower()
         if sys.platform=='win32' and 65<=e.keycode<=90:
             key=chr(e.keycode).lower()
-        if e.widget is self.hierarchy_tree:
+        if key == 'tab':
+            return self.toggle_scene_mode()
+        if not self.is_edit_mode() or e.widget is self.hierarchy_tree:
             actions = {'d': self.duplicate_scene_node, 'c': self.copy_scene_node,
                        'v': self.paste_scene_node}
             if e.state & 4 and key in actions:
@@ -548,6 +744,13 @@ class VoxelWindow(ttk.Frame):
                 return 'break'
             if key == 'delete':
                 self.delete_scene_node()
+                return 'break'
+            if not self.is_edit_mode() and not e.state & 4:
+                moves = {'left': (-1, 0, 0), 'right': (1, 0, 0), 'up': (0, 1, 0), 'down': (0, -1, 0), 'prior': (0, 0, 1), 'next': (0, 0, -1)}
+                if key in moves:
+                    self.move_scene_selection(moves[key])
+                elif key == 'r':
+                    self.rotate_scene_selection()
                 return 'break'
         if e.state & 4:
             actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'x':self.cut_voxels,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
@@ -596,6 +799,18 @@ class VoxelWindow(ttk.Frame):
             raise ValueError('Некорректная видимость групп')
         self.group_visibility = visibility.copy()
         self.group_names = names.copy()
+        parents = data.get('group_parents', [None] * len(names))
+        if not isinstance(parents, list) or len(parents) != len(names) or any(p is not None and (type(p) is not int or not 0 <= p < len(names)) for p in parents):
+            raise ValueError('Некорректная иерархия групп')
+        self.group_parents = parents.copy()
+        for group in range(len(names)):
+            seen = set()
+            current = group
+            while current is not None:
+                if current in seen:
+                    raise ValueError('Циклическая иерархия групп')
+                seen.add(current)
+                current = parents[current]
         self.expanded_groups.clear()
         self.expanded_groups.update(range(len(names)))
         self.selected_group = None
@@ -655,6 +870,7 @@ class VoxelWindow(ttk.Frame):
             self.store_scene_object()
             data = model_data(self.size, self.voxels)
             data['group_names'] = self.group_names.copy()
+            data['group_parents'] = self.group_parents.copy()
             data['group_visibility'] = self.group_visibility.copy()
             data['scene_objects'] = [
                 dict(name=obj['name'], group=obj['group'], offset=list(obj['offset']),
@@ -721,6 +937,16 @@ class VoxelWindow(ttk.Frame):
         self.schedule_draw()
 
     def left_press(self,e):
+        if not self.is_edit_mode():
+            if self.edit_tool.get() == 'pan':
+                self.middle_press(e)
+                return
+            hit = self.pick_scene_object(e.x, e.y)
+            if hit is not None:
+                if hit not in self.selected_scene_indices():
+                    self.activate_scene_object(hit)
+                self.object_drag = (e.x, e.y)
+            return
         tool=self.edit_tool.get()
         if tool=='pan':
             self._panning=True
@@ -736,6 +962,16 @@ class VoxelWindow(ttk.Frame):
             self.edit_3d(e)
 
     def left_motion(self,e):
+        if not self.is_edit_mode():
+            if self.middle_drag:
+                self.middle_motion(e)
+            elif self.object_drag is not None:
+                x, y = self.object_drag
+                if abs(e.x-x) >= 24 or abs(e.y-y) >= 24:
+                    dx, dy = round((e.x-x)/24), round((y-e.y)/24)
+                    self.move_scene_selection((dx, dy, 0))
+                    self.object_drag = (e.x, e.y)
+            return
         if self._panning:
             x,y=self.last
             self.last=(e.x,e.y)
@@ -748,6 +984,11 @@ class VoxelWindow(ttk.Frame):
             self.edit_3d(e)
 
     def left_release(self,e):
+        if not self.is_edit_mode():
+            self.object_drag = None
+            if self.middle_drag:
+                self.middle_release(e)
+            return
         if self.selection_stroke:
             self.continue_selection(e)
             self.selection_stroke=False
@@ -1034,6 +1275,8 @@ class VoxelWindow(ttk.Frame):
         self.commit_edit(result)
 
     def commit_edit(self,result):
+        if not self.is_edit_mode():
+            return
         if self.selected_group is not None or not self.object_is_visible(self.active_object):
             self.status.set('Сначала выберите видимый объект')
             return
@@ -1444,7 +1687,7 @@ class VoxelWindow(ttk.Frame):
                     j=i^bit
                     if i<j:
                         painter.line([project(vertices[i]),project(vertices[j])],fill='#ffe16b',width=2)
-        hit=None if self._dragging else self.keyboard_hit()
+        hit=None if self._dragging or not self.is_edit_mode() else self.keyboard_hit()
         self._hover_key=hit
         tool=self.edit_tool.get()
         hint=''
