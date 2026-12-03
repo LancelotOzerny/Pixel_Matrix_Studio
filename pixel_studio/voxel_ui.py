@@ -29,6 +29,7 @@ class VoxelWindow(ttk.Frame):
         self.size = (1,1,1)
         self.voxels = {}
         self.scene_objects = []
+        self.group_visibility = [True, True]
         self.active_object = None
         self.angle = 0.65
         self.elevation = 0.55
@@ -199,6 +200,13 @@ class VoxelWindow(ttk.Frame):
                 draw.polygon([(2, 4), (8, 4), (10, 6), (18, 6),
                               (18, 16), (2, 16)], fill=ACCENT_HOVER)
                 draw.line([(3, 7), (17, 7)], fill='#ffbc68')
+            elif kind in ('eye', 'eye_off'):
+                color = TEXT if kind == 'eye' else '#777d8a'
+                draw.line([(2, 10), (6, 6), (10, 5), (14, 6), (18, 10),
+                           (14, 14), (10, 15), (6, 14), (2, 10)], fill=color, width=1)
+                draw.ellipse((8, 8, 12, 12), fill=color)
+                if kind == 'eye_off':
+                    draw.line([(3, 17), (17, 3)], fill=color, width=2)
             else:
                 draw.line([(10, 2), (17, 6), (17, 14), (10, 18),
                            (3, 14), (3, 6), (10, 2),
@@ -209,7 +217,9 @@ class VoxelWindow(ttk.Frame):
         heading_icon = make_icon('hierarchy')
         folder_icon = make_icon('folder')
         object_icon = make_icon('cube')
-        panel.hierarchy_icons = (heading_icon, folder_icon, object_icon)
+        eye_icon = make_icon('eye')
+        eye_off_icon = make_icon('eye_off')
+        panel.hierarchy_icons = (heading_icon, folder_icon, object_icon, eye_icon, eye_off_icon)
         ttk.Label(panel, text='Иерархия', image=heading_icon, compound='left',
                   padding=(4, 2), style='CardTitle.TLabel').pack(
                       fill='x', pady=(2, 6))
@@ -250,15 +260,22 @@ class VoxelWindow(ttk.Frame):
                     tree.create_polygon(*points, fill=TEXT, outline='')
                 icon_x = 29 if is_group else 49
                 tree.create_image(icon_x, cy, image=folder_icon if is_group else object_icon)
+                visible = (self.group_visibility[group_index] if is_group
+                           else self.object_is_visible(child_index))
+                own_visible = (self.group_visibility[group_index] if is_group
+                               else self.scene_objects[child_index].get('visible', True))
                 tree.create_text(icon_x + 16, cy, text=name, anchor='w',
-                                 fill=TEXT, font=('Segoe UI', 10))
+                                 fill=TEXT if visible else '#777d8a', font=('Segoe UI', 10))
+                tree.create_image(width - 15, cy, image=eye_icon if own_visible else eye_off_icon)
 
         def select_row(event):
             index = event.y // row_height
             if index >= len(visible_rows):
                 return
             group_index, child_index, _ = visible_rows[index]
-            if child_index is None and event.x <= 20:
+            if event.x >= tree.winfo_width() - 30:
+                self.toggle_scene_visibility(group_index, child_index)
+            elif child_index is None and event.x <= 20:
                 if group_index in expanded:
                     expanded.remove(group_index)
                 else:
@@ -289,6 +306,26 @@ class VoxelWindow(ttk.Frame):
         self.hierarchy_tree = tree
         return panel
 
+    def object_is_visible(self, index):
+        if index is None:
+            return False
+        obj = self.scene_objects[index]
+        return self.group_visibility[obj['group']] and obj.get('visible', True)
+
+    def toggle_scene_visibility(self, group, index=None):
+        if index is None:
+            self.group_visibility[group] = not self.group_visibility[group]
+        else:
+            obj = self.scene_objects[index]
+            obj['visible'] = not obj.get('visible', True)
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.dirty = True
+        self.parent.voxel_title(self)
+        self.invalidate_model()
+        self.redraw_hierarchy()
+
     def store_scene_object(self):
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
@@ -318,6 +355,7 @@ class VoxelWindow(ttk.Frame):
                  for obj in self.scene_objects), default=-1) + 1
         voxels = VoxelMap()
         voxels[0, 0, 0] = self.edit_color
+        self.group_visibility[group] = True
         self.scene_objects.append(dict(name=f'Объект {len(self.scene_objects) + 1}',
                                        group=group, size=(1, 1, 1), voxels=voxels,
                                        offset=(x, 0, 0), undo=[], redo=[]))
@@ -382,6 +420,10 @@ class VoxelWindow(ttk.Frame):
         size,vox=parse_voxels(raw)
         self.size,self.voxels=normalize_model(vox)
         data = raw if isinstance(raw, dict) else json.loads(raw)
+        visibility = data.get('group_visibility', [True, True])
+        if not isinstance(visibility, list) or len(visibility) != 2 or any(type(v) is not bool for v in visibility):
+            raise ValueError('Некорректная видимость групп')
+        self.group_visibility = visibility.copy()
         objects = []
         for entry in data.get('scene_objects', []):
             obj_size, obj_voxels = parse_voxels(entry['model'])
@@ -392,6 +434,7 @@ class VoxelWindow(ttk.Frame):
                 raise ValueError('Некорректный объект сцены')
             objects.append(dict(name=str(entry['name']), group=entry['group'],
                                 size=obj_size, voxels=obj_voxels, offset=offset,
+                                visible=entry.get('visible', True) is not False,
                                 undo=[], redo=[]))
         self.scene_objects = objects or [dict(name='Модель', group=0, size=self.size,
                                               voxels=self.voxels, offset=(0, 0, 0),
@@ -434,8 +477,10 @@ class VoxelWindow(ttk.Frame):
         try:
             self.store_scene_object()
             data = model_data(self.size, self.voxels)
+            data['group_visibility'] = self.group_visibility.copy()
             data['scene_objects'] = [
                 dict(name=obj['name'], group=obj['group'], offset=list(obj['offset']),
+                     visible=obj.get('visible', True),
                      model=model_data(obj['size'], obj['voxels']))
                 for obj in self.scene_objects
             ]
@@ -566,6 +611,8 @@ class VoxelWindow(ttk.Frame):
         self.select_edit_tool('select')
 
     def select_all(self):
+        if not self.object_is_visible(self.active_object):
+            return
         self.select_edit_tool('select')
         self.selection=set(self.voxels)
         self.selected_cell=next(iter(self.selection),None)
@@ -689,7 +736,7 @@ class VoxelWindow(ttk.Frame):
         self.schedule_draw()
 
     def hit_at(self,x,y):
-        if self._dragging or self._render_camera is None:
+        if not self.object_is_visible(self.active_object) or self._dragging or self._render_camera is None:
             return None
         camera,right,down,view,focal,cw,ch,shown_layer,px,py,ortho_scale=self._render_camera
         if shown_layer!=self.layer.get():
@@ -809,6 +856,9 @@ class VoxelWindow(ttk.Frame):
         self.commit_edit(result)
 
     def commit_edit(self,result):
+        if not self.object_is_visible(self.active_object):
+            self.status.set('Сначала покажите объект')
+            return
         if not result[1]:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
@@ -828,6 +878,8 @@ class VoxelWindow(ttk.Frame):
         self.invalidate_model()
 
     def history(self,redo=False):
+        if not self.object_is_visible(self.active_object):
+            return
         source,target=(self.redo_stack,self.undo_stack) if redo else (self.undo_stack,self.redo_stack)
         if not source:
             return
@@ -1088,6 +1140,8 @@ class VoxelWindow(ttk.Frame):
             return self._faces
         w,d,h=self.size
         vox=self.voxels if layer=='Все' else self.voxels.layer(int(layer))
+        if not self.object_is_visible(self.active_object):
+            vox = VoxelMap()
         # Merge adjacent coplanar faces of the same color into rectangles.
         planes={}
         for normal,pts,color in surface_faces(vox):
@@ -1126,7 +1180,7 @@ class VoxelWindow(ttk.Frame):
                 faces.append((axis,sign,tuple(corners),center,fill))
         self.store_scene_object()
         for index, obj in enumerate(self.scene_objects):
-            if index == self.active_object:
+            if index == self.active_object or not self.object_is_visible(index):
                 continue
             offset = tuple(obj['offset'][i] - self.world_offset[i] for i in range(3))
             for normal, points, color in surface_faces(obj['voxels']):
@@ -1200,7 +1254,7 @@ class VoxelWindow(ttk.Frame):
             for _,pts,fill in sorted(visible,key=lambda f:f[0]):
                 painter.polygon([project(p) for p in pts],fill=fill)
             self._scene_cache=(scene_key,image.copy())
-        for selected in self.selection:
+        for selected in self.selection if self.object_is_visible(self.active_object) else ():
             if selected not in self.voxels or (self.layer.get()!='Все' and selected[2]!=int(self.layer.get())):
                 continue
             x,y,z=selected
