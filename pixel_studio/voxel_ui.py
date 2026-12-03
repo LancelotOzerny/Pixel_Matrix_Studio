@@ -116,6 +116,8 @@ class VoxelWindow(ttk.Frame):
         ttk.Button(tools,text='⌂',width=3,command=self.reset_view).pack(pady=1)
         self.select_edit_tool('1')
         self.canvas = tk.Canvas(viewport,bg='#181c25',highlightthickness=0)
+        self.hierarchy_panel = self.build_hierarchy_panel(viewport)
+        self.hierarchy_panel.pack(side='right', fill='y', padx=(6, 0))
         self.canvas.pack(side='left',fill='both',expand=True)
         self.floating_tools.attach(self.canvas)
         self.canvas.bind('<Map>',lambda e:self.floating_tools.attach(self.canvas),add='+')
@@ -143,6 +145,53 @@ class VoxelWindow(ttk.Frame):
         self.stroke_active=False
         self.world_offset=(0,0,0)
         self.set_text(EXAMPLE)
+
+    def build_hierarchy_panel(self, master):
+        """Display-only scene hierarchy; no model objects are created."""
+        panel = tk.Frame(master, bg=PANEL, width=220,
+                         highlightbackground=BORDER, highlightthickness=1)
+        panel.pack_propagate(False)
+        tk.Label(panel, text='Иерархия', bg=PANEL, fg=TEXT,
+                 font=('Segoe UI Semibold', 11), anchor='w').pack(
+                     fill='x', padx=12, pady=(10, 8))
+        tk.Frame(panel, bg=BORDER, height=1).pack(fill='x', padx=8)
+
+        style = ttk.Style(panel)
+        style.configure('Hierarchy.Treeview', background=PANEL,
+                        fieldbackground=PANEL, foreground=TEXT,
+                        borderwidth=0, rowheight=27, font=('Segoe UI', 10))
+        style.map('Hierarchy.Treeview', background=[('selected', RAISED)],
+                  foreground=[('selected', TEXT)])
+        tree = ttk.Treeview(panel, style='Hierarchy.Treeview',
+                            show='tree', selectmode='browse', takefocus=False)
+        tree.column('#0', width=190, minwidth=80, stretch=True)
+        tree.pack(fill='both', expand=True, padx=6, pady=6)
+
+        folder = tk.PhotoImage(master=tree, width=16, height=16)
+        folder.put(ACCENT, to=(1, 3, 7, 6))
+        folder.put('#e7a44d', to=(1, 5, 15, 13))
+        cube = tk.PhotoImage(master=tree, width=16, height=16)
+        for x, y in ((7, 1), (8, 1), (5, 2), (6, 2), (9, 2), (10, 2),
+                     (3, 3), (4, 3), (11, 3), (12, 3), (2, 4), (13, 4),
+                     (4, 5), (11, 5), (5, 6), (6, 6), (9, 6), (10, 6),
+                     (7, 7), (8, 7), (3, 12), (4, 12), (11, 12), (12, 12),
+                     (5, 13), (6, 13), (9, 13), (10, 13), (7, 14), (8, 14)):
+            cube.put(TEXT, to=(x, y))
+        for x in (2, 13):
+            cube.put(TEXT, to=(x, 5, x + 1, 12))
+        cube.put(TEXT, to=(7, 8, 8, 14))
+        tree._hierarchy_icons = (folder, cube)
+
+        for index, (name, children) in enumerate((
+                ('Окружение', ('Земля', 'Дорога')),
+                ('Персонажи', ('Игрок', 'Слизь')))):
+            group = tree.insert('', 'end', iid=f'group_{index}',
+                                text=name, image=folder, open=True)
+            for child_index, child in enumerate(children):
+                tree.insert(group, 'end', iid=f'object_{index}_{child_index}',
+                            text=child, image=cube)
+        self.hierarchy_tree = tree
+        return panel
 
     def dispatch_key(self,e):
         if e.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
