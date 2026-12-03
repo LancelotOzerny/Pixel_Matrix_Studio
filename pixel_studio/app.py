@@ -469,6 +469,7 @@ class PixelStudioApp(tk.Tk):
         self._palette_mode = None
         self._palette_widths = {'2D': 200, '3D': 320}
         self._palette_width_adjustment = None
+        self._palette_dragging = False
         self.workspace = ttk.Frame(panes)
         self.palette_sidebar = ttk.Frame(panes)
         self.sketch_panels: dict[str, SketchPanel] = {}
@@ -494,10 +495,11 @@ class PixelStudioApp(tk.Tk):
                                           self.delete_palette_color, self.edit_palette_color,
                                           self.activate_eyedropper, self.choose_palette_color)
         self.palette_panel.pack(fill='both', expand=True)
-        panes.add(self.workspace, minsize=300)
-        panes.add(self.palette_sidebar, minsize=200, width=200)
+        panes.add(self.workspace, minsize=300, stretch='always')
+        panes.add(self.palette_sidebar, minsize=180, width=200, stretch='never')
         panes.bind('<Configure>', self._schedule_palette_width_limit, add='+')
-        panes.bind('<B1-Motion>', self._schedule_palette_width_limit, add='+')
+        panes.bind('<ButtonPress-1>', self._begin_palette_resize, add='+')
+        panes.bind('<ButtonRelease-1>', self._end_palette_resize, add='+')
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
         self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
@@ -536,27 +538,42 @@ class PixelStudioApp(tk.Tk):
         ttk.Button(self.zoom_controls, text='+', width=2, style='Toolbar.TButton',
                    command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
+    def _begin_palette_resize(self, event):
+        if self.editor_panes.identify(event.x, event.y):
+            self._palette_dragging = True
+            if self._palette_width_adjustment is not None:
+                self.after_cancel(self._palette_width_adjustment)
+                self._palette_width_adjustment = None
+
+    def _end_palette_resize(self, event):
+        if self._palette_dragging:
+            self._palette_dragging = False
+            self.after_idle(self._remember_palette_width)
+
+    def _remember_palette_width(self):
+        mode = '3D' if self.active_voxel else '2D'
+        self._palette_widths[mode] = self.palette_sidebar.winfo_width()
+        self._palette_mode = mode
+        self._schedule_palette_width_limit()
+
     def _schedule_palette_width_limit(self, event=None):
-        if self._palette_width_adjustment is None:
+        if not self._palette_dragging and self._palette_width_adjustment is None:
             self._palette_width_adjustment = self.after_idle(self._limit_palette_width)
 
     def _limit_palette_width(self):
         self._palette_width_adjustment = None
         panes = self.editor_panes
-        if panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
+        if self._palette_dragging or panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
             return
         mode = '3D' if self.active_voxel else '2D'
         sash = int(panes.cget('sashwidth'))
         minimum_workspace = 330 if mode == '3D' else 300
-        maximum = max(200, panes.winfo_width() - minimum_workspace - sash)
-        current = self.palette_sidebar.winfo_width()
-        if mode != self._palette_mode:
-            if self._palette_mode is not None:
-                self._palette_widths[self._palette_mode] = current
-            current = self._palette_widths[mode]
+        maximum = max(180, panes.winfo_width() - minimum_workspace - sash)
         self._palette_mode = mode
-        target = min(max(current, 200), maximum)
-        panes.sash_place(0, panes.winfo_width() - target - sash, 0)
+        target = min(max(self._palette_widths[mode], 180), maximum)
+        x = panes.winfo_width() - target - sash
+        if abs(panes.sash_coord(0)[0] - x) > 1:
+            panes.sash_place(0, x, 0)
 
     def _show_palette(self):
         voxel = self._shown_voxel
