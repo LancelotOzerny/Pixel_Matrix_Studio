@@ -1,7 +1,8 @@
 import tkinter as tk
 import math
+from itertools import groupby
 
-from .editor import BLACK, TRANSPARENT
+from .editor import BLACK, SHAPE_TOOLS, TRANSPARENT, shape_points
 from .localization import tr
 from .theme import BORDER
 
@@ -28,6 +29,7 @@ class PixelViewport(tk.Frame):
         self.on_selection_menu = lambda event: None
         self._gesture = None
         self._last_pixel = None
+        self._shape_end = None
         self._original: Image.Image | None = None
         self._preview: ImageTk.PhotoImage | None = None
         self._selection_preview: ImageTk.PhotoImage | None = None
@@ -148,6 +150,7 @@ class PixelViewport(tk.Frame):
         self._image_item = self.canvas.create_image(*anchor, image=self._preview, anchor="nw", tags="artwork")
         self._draw_grid()
         self._draw_selection()
+        self._draw_shape_preview()
 
     def _change_zoom(self, delta: int, focal: tuple[int, int] | None = None) -> None:
         if self._original is None:
@@ -250,6 +253,30 @@ class PixelViewport(tk.Frame):
         if self.editor is not None:
             self.on_selection_menu(event)
 
+    def _shape_endpoint(self, point):
+        doc = self.editor.document
+        return max(0, min(point[0], doc.width - 1)), max(0, min(point[1], doc.height - 1))
+
+    def _draw_shape_preview(self):
+        self.canvas.delete("shape_preview")
+        if self._shape_end is None:
+            return
+        x0, y0 = self.canvas.coords(self._image_item)
+        fill = '#%02x%02x%02x' % self.color[:3]
+        points = shape_points(self._gesture, self._last_pixel, self._shape_end)
+        if self._gesture == 'circle':
+            spans = []
+            for y, pixels in groupby(points, key=lambda pixel: pixel[1]):
+                row = list(pixels)
+                spans.append((row[0][0], row[-1][0], y))
+        else:
+            spans = ((x, x, y) for x, y in points)
+        for start, end, y in spans:
+            left, top = x0 + start * self._zoom, y0 + y * self._zoom
+            right = x0 + (end + 1) * self._zoom
+            self.canvas.create_rectangle(left, top, right, top + self._zoom,
+                                         fill=fill, outline='', tags=('artwork', 'shape_preview'))
+
     def _press(self, event):
         self.canvas.focus_set()
         if self.tool == "pan":
@@ -285,6 +312,9 @@ class PixelViewport(tk.Frame):
                 self.editor.begin()
                 self.editor.fill(x, y, self.color)
                 self.editor.commit()
+            elif self.tool in SHAPE_TOOLS:
+                self._gesture = self.tool
+                self._last_pixel = self._shape_end = point
             else:
                 self.editor.begin()
                 self._gesture = self.tool
@@ -299,6 +329,12 @@ class PixelViewport(tk.Frame):
         if self.editor is None or self._gesture is None or self._drag_origin is not None:
             return
         point = self.pixel_at(event)
+        if self._gesture in SHAPE_TOOLS:
+            endpoint = self._shape_endpoint(point)
+            if endpoint != self._shape_end:
+                self._shape_end = endpoint
+                self._draw_shape_preview()
+            return
         if self._gesture in ("pencil", "eraser"):
             self.editor.stroke(self._last_pixel, point, TRANSPARENT if self._gesture == "eraser" else self.color)
             self._last_pixel = point
@@ -312,6 +348,13 @@ class PixelViewport(tk.Frame):
     def _release(self, event):
         if self._gesture == "pan":
             self._end_pan(event)
+        elif self._gesture in SHAPE_TOOLS:
+            endpoint = self._shape_endpoint(self.pixel_at(event))
+            self._shape_end = None
+            self.editor.begin()
+            self.editor.draw_shape(self._gesture, self._last_pixel, endpoint, self.color)
+            self.editor.commit()
+            self.refresh()
         elif self.editor is not None and self._gesture in ("pencil", "eraser"):
             self._motion(event)
             self.editor.commit()
@@ -323,6 +366,7 @@ class PixelViewport(tk.Frame):
 
     def finish(self, cancel=False):
         self._gesture = None
+        self._shape_end = None
         if self.editor is not None:
             self.editor.finish_selection(cancel)
             self.refresh()

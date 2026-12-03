@@ -1,8 +1,11 @@
 ﻿"""Pixel operations and bounded history, independent of Tk."""
 from dataclasses import replace
 
+from PIL import Image, ImageDraw
+
 TRANSPARENT = (0, 0, 0, 0)
 BLACK = (0, 0, 0, 255)
+SHAPE_TOOLS = ('line', 'square', 'circle')
 
 
 def line_points(start, end):
@@ -22,6 +25,30 @@ def line_points(start, end):
         if twice <= dx:
             error += dx
             y += sy
+
+
+def shape_points(tool, start, end):
+    if tool == 'line':
+        yield from line_points(start, end)
+        return
+    x, y = start
+    side = min(abs(end[0] - x), abs(end[1] - y))
+    x0, x1 = (x, x + side) if end[0] >= x else (x - side, x)
+    y0, y1 = (y, y + side) if end[1] >= y else (y - side, y)
+    if tool == 'square' or x0 == x1:
+        yield from line_points((x0, y0), (x1, y0))
+        if y0 != y1:
+            yield from line_points((x0, y1), (x1, y1))
+        for y in range(y0 + 1, y1):
+            yield x0, y
+            yield x1, y
+    else:
+        size = x1 - x0 + 1
+        mask = Image.new('L', (size, size))
+        ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=1)
+        for index, value in enumerate(mask.tobytes()):
+            if value:
+                yield x0 + index % size, y0 + index // size
 
 
 class Editor:
@@ -82,6 +109,9 @@ class Editor:
 
     def stroke(self, start, end, color):
         self._apply(line_points(start, end), color)
+
+    def draw_shape(self, tool, start, end, color):
+        self._apply(shape_points(tool, start, end), color)
 
     def ensure_color(self, color):
         palette = dict(self.document.palette)

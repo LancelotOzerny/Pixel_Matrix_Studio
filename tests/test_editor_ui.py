@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from PIL import Image
+
 from pixel_studio.app import PixelStudioApp
 from pixel_studio.editor import BLACK, TRANSPARENT
 from pixel_studio.settings import SettingsStore
@@ -104,7 +106,108 @@ class EditorUITests(unittest.TestCase):
         self.assertNotIn(red, self.app.document.palette.values())
         self.assertNotIn(red, self.app.palette_panel.colors)
         self.app.select_color(TRANSPARENT)
-        self.assertTrue(self.app.palette_panel.hex_entry.instate(['disabled']))
+        self.assertTrue(self.app.palette_panel.color_button.instate(['disabled']))
+
+    def test_hex_keyboard_clipboard_in_both_modes(self):
+        entry = self.app.palette_panel.hex_entry
+
+        def send(code, key):
+            entry.focus_force()
+            self.app.update()
+            if sys.platform == 'win32':
+                entry.event_generate('<KeyPress>', keycode=code, state=4)
+            else:
+                entry.event_generate(f'<Control-{key}>')
+            self.app.update()
+
+        def paste(value):
+            self.app.clipboard_clear()
+            self.app.clipboard_append(value)
+            send(86, 'v')
+
+        self.app.select_color(TRANSPARENT)
+        original = self.app.document
+        paste('  12aB34  ')
+        self.assertEqual(self.app.current_color, (18, 171, 52, 255))
+        self.assertEqual(self.app.document, original)
+        send(67, 'c')
+        self.assertEqual(self.app.clipboard_get(), '#12AB34')
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        original = voxel.voxels.copy()
+        paste('#a3c')
+        self.assertEqual(voxel.edit_color, '#aa33cc')
+        self.assertEqual(voxel.voxels, original)
+        send(67, 'c')
+        self.assertEqual(self.app.clipboard_get(), '#AA33CC')
+        self.assertFalse(self.errors)
+
+    def test_sketch_palette_eyedropper_and_height(self):
+        image_path = self.path.with_suffix('.png')
+        Image.new('RGB', (40, 30), (12, 34, 56)).save(image_path)
+        self.app.geometry('800x720')
+        with patch('pixel_studio.app.filedialog.askopenfilename', return_value=image_path):
+            self.app.open_sketch()
+        self.app.update()
+        panel = self.app._shown_sketch
+        self.assertEqual(len(self.app.notebook.tabs()), 1)
+        self.app.select_color((255, 0, 0, 255))
+        self.app.palette_panel.on_eyedropper()
+        self.assertEqual(panel.canvas.cget('cursor'), 'crosshair')
+        panel.canvas.event_generate('<ButtonPress-1>', x=panel.canvas.winfo_width() // 2,
+                                    y=panel.canvas.winfo_height() // 2)
+        self.assertEqual(self.app.current_color, (12, 34, 56, 255))
+        self.assertEqual(panel.canvas.cget('cursor'), 'fleur')
+        initial = panel.winfo_height()
+        split = self.app.sketch_split
+        x, y = split.sash_coord(0)
+        split.sash_place(0, x, y + 25)
+        self.app.update()
+        self.assertEqual(panel.winfo_height(), initial - 25)
+
+        model = Path(__file__).resolve().parents[1] / 'examples' / 'voxel_chunk.json'
+        self.app.open_voxel_mode(model)
+        with patch('pixel_studio.app.filedialog.askopenfilename', return_value=image_path):
+            self.app.open_sketch()
+        self.app.update()
+        voxel = self.app.active_voxel
+        self.assertTrue(voxel.voxels)
+        panel = self.app._shown_sketch
+        voxel.select_edit_tool('eyedropper')
+        panel.canvas.event_generate('<ButtonPress-1>', x=panel.canvas.winfo_width() // 2,
+                                    y=panel.canvas.winfo_height() // 2)
+        self.assertEqual(voxel.edit_color, '#0c2238')
+        self.app.geometry('650x400')
+        self.app.update()
+        self.assertGreater(panel.canvas.winfo_height(), 1)
+        self.assertTrue(voxel.inspector.winfo_ismapped())
+        self.assertGreaterEqual(self.app.palette_controls.winfo_height(), voxel.inspector.winfo_reqheight())
+        self.assertFalse(self.errors)
+
+    def test_shapes_preview_and_undo(self):
+        self.app._create_document(12, 12)
+        self.app.update()
+        self.view = self.app.viewport
+        for tool in ('line', 'square', 'circle'):
+            with self.subTest(tool=tool):
+                original = self.app.document
+                self.app.select_tool(tool)
+                self.view._press(self.event(1, 1))
+                self.view._motion(self.event(7, 9))
+                self.assertEqual(self.app.document, original)
+                self.assertTrue(self.view.canvas.find_withtag('shape_preview'))
+                self.view._release(self.event(7, 9))
+                image = self.app.document.to_image()
+                expected = {'line': (7, 9), 'square': (7, 7), 'circle': (4, 1)}
+                self.assertEqual(image.getpixel(expected[tool]), BLACK)
+                if tool == 'square':
+                    self.assertEqual(image.getpixel((4, 4)), TRANSPARENT)
+                elif tool == 'circle':
+                    self.assertEqual(image.getpixel((4, 4)), BLACK)
+                self.view.editor.undo()
+                self.view.refresh()
+                self.assertEqual(self.app.document, original)
 
     def test_stroke_defers_intermediate_redraws_and_flushes_on_release(self):
         self.view._press(self.event(0, 0))

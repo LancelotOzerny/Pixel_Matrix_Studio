@@ -16,10 +16,9 @@ def color_hex(color):
 
 
 def parse_hex_color(value):
-    value = value.strip()
-    if not re.fullmatch(r'#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?', value):
+    digits = value.strip().removeprefix('#')
+    if not re.fullmatch(r'[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?', digits):
         return None
-    digits = value[1:]
     if len(digits) == 3:
         digits = ''.join(component * 2 for component in digits)
     digits += 'FF' if len(digits) == 6 else ''
@@ -75,6 +74,10 @@ class PalettePanel(ttk.Frame):
         self.hex_entry.pack(side='left', fill='x', expand=True)
         self.hex_entry.bind('<Return>', self._commit_hex)
         self.hex_entry.bind('<FocusOut>', self._commit_hex)
+        self.hex_entry.bind('<<Copy>>', self._copy_entry_hex)
+        self.hex_entry.bind('<<Paste>>', self._paste_entry_hex)
+        self.hex_entry.bind('<Control-KeyPress>', self._hex_shortcut)
+        self.hex_entry.bind('<Button-3>', self._hex_menu)
         ttk.Button(controls, text='⌖', width=2, cursor='hand2', command=lambda:self.on_eyedropper()).pack(side='left', padx=(6, 0))
         self.color_button = ttk.Button(controls, text='◉', width=2, cursor='hand2', command=lambda:self.on_color_dialog())
         self.color_button.pack(side='left', padx=(4, 0))
@@ -191,18 +194,57 @@ class PalettePanel(ttk.Frame):
         self._updating_hex = True
         self.hex_value.set(color_hex(color))
         disabled = color == TRANSPARENT
-        self.hex_entry.state(['disabled'] if disabled else ['!disabled'])
         self.color_button.state(['disabled'] if disabled else ['!disabled'])
         self._updating_hex = False
 
     def _commit_hex(self, event=None):
-        if self._updating_hex or self.selected == TRANSPARENT:
+        if self._updating_hex:
             return
         color = parse_hex_color(self.hex_value.get())
-        if color is None:
+        if color is None or color == self.selected:
             self._set_hex(self.selected)
-            return
-        self.on_edit(self.selected, color)
+        elif self.selected == TRANSPARENT:
+            self.on_select(color)
+        else:
+            self.on_edit(self.selected, color)
+        if event is not None and event.keysym == 'Return':
+            return 'break'
+
+    def _copy_entry_hex(self, event=None):
+        value = self.hex_value.get()
+        if self.hex_entry.selection_present():
+            start = self.hex_entry.index('sel.first')
+            end = self.hex_entry.index('sel.last')
+            value = value[start:end]
+        self.clipboard_clear()
+        self.clipboard_append(value)
+        return 'break'
+
+    def _paste_entry_hex(self, event=None):
+        try:
+            color = parse_hex_color(self.clipboard_get())
+        except tk.TclError:
+            return 'break'
+        if color is not None:
+            self.hex_value.set(color_hex(color))
+            self._commit_hex()
+        return 'break'
+
+    def _hex_shortcut(self, event):
+        # Windows reports the same virtual key codes under the Russian layout.
+        key = event.keysym.lower()
+        if sys.platform == 'win32' and 65 <= event.keycode <= 90:
+            key = chr(event.keycode).lower()
+        if key == 'c':
+            return self._copy_entry_hex()
+        if key == 'v':
+            return self._paste_entry_hex()
+
+    def _hex_menu(self, event):
+        menu = tk.Menu(self.hex_entry, tearoff=False)
+        menu.add_command(label=tr('palette.copy_hex'), command=self._copy_entry_hex)
+        menu.add_command(label=tr('palette.paste_hex'), command=self._paste_entry_hex)
+        menu.tk_popup(event.x_root, event.y_root)
 
     def _color_at(self, event):
         x, y = event.x, self.grid_canvas.canvasy(event.y)

@@ -148,7 +148,7 @@ def apply_model_tool(voxels, cell, normal, tool, color, with_shift=False):
                 result.heights[p]=remaining
     return normalize_with_shift(result) if with_shift else normalize_model(result)
 
-def model_json(size, voxels):
+def model_data(size, voxels):
     """Serialize compact bounds with palette symbols shared by color and height."""
     from itertools import chain
     symbols=iter(chain('123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
@@ -172,17 +172,21 @@ def model_json(size, voxels):
         if z not in layers:
             layers[z]=[['0']*w for _ in range(d)]
         layers[z][y][x]=keys[pair]
-    return json.dumps({'mode':'voxel','size':list(size),'palette':palette,'heights':heights,
-                       'layers':[{'z':z,'pixels':[''.join(row) for row in rows]}
-                                 for z,rows in sorted(layers.items())]},ensure_ascii=False,indent=2)
+    return {'mode':'voxel','size':list(size),'palette':palette,'heights':heights,
+            'layers':[{'z':z,'pixels':[''.join(row) for row in rows]}
+                      for z,rows in sorted(layers.items())]}
+
+
+def model_json(size, voxels):
+    return json.dumps(model_data(size, voxels), ensure_ascii=False, indent=2)
 
 
 def normalize_with_shift(voxels):
-    lo=tuple(min(p[i] for p in voxels) for i in range(3))
+    lo=tuple(min((p[i] for p in voxels), default=0) for i in range(3))
     size,result=normalize_model(voxels)
     return size,result,lo
 
-def make_template(voxels, cells):
+def select_voxels(voxels, cells):
     from .voxel import VoxelMap
     selection=VoxelMap()
     for p in cells:
@@ -190,6 +194,10 @@ def make_template(voxels, cells):
             selection[p]=voxels[p]
             if p in voxels.heights:
                 selection.heights[p]=voxels.heights[p]
+    return selection
+
+def make_template(voxels, cells):
+    selection=select_voxels(voxels,cells)
     if not selection:
         raise ValueError('Empty selection')
     size,selection=normalize_model(selection)
@@ -214,18 +222,31 @@ def template_placement(cell, normal, size, stamp):
 def placement_valid(voxels, translated):
     if not translated or any(p in voxels for p in translated):
         return False
-    size=tuple(max(max(p[i] for p in voxels),max(p[i] for p in translated))-min(min(p[i] for p in voxels),min(p[i] for p in translated))+1 for i in range(3))
+    from itertools import chain
+    bounds = list(chain(voxels, translated))
+    size=tuple(max(p[i] for p in bounds)-min(p[i] for p in bounds)+1 for i in range(3))
     return max(size)<=128 and size[0]*size[1]*size[2]<=262144
 
 def stamp_template(voxels, cell, normal, template):
-    from .voxel import VoxelMap, parse_voxels
+    from .voxel import parse_voxels
     size,stamp=parse_voxels(json.dumps(template))
     translated=template_placement(cell,normal,size,stamp)
     if not placement_valid(voxels,translated):
         raise ValueError('Template overlaps existing voxels')
-    result=VoxelMap()
-    result.update(voxels)
-    result.heights=dict(voxels.heights)
+    return merge_voxels(voxels, translated)
+
+def merge_voxels(voxels, translated):
+    result=select_voxels(voxels,voxels)
     result.update(translated)
     result.heights.update(translated.heights)
     return normalize_with_shift(result)
+
+def paste_voxels(voxels, cell, normal, size, stamp):
+    axis = next(i for i, value in enumerate(normal) if value)
+    # Keep stepping along the face normal until the copied shape fits.
+    for offset in range(0, 128, size[axis]):
+        anchor = tuple(cell[i] + offset * normal[i] for i in range(3))
+        translated = template_placement(anchor, normal, size, stamp)
+        if not any(point in voxels for point in translated):
+            return merge_voxels(voxels, translated)
+    raise ValueError('Нет места для вставки')
