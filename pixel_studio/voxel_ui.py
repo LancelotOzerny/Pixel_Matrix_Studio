@@ -28,6 +28,8 @@ class VoxelWindow(ttk.Frame):
         self.path = None
         self.size = (1,1,1)
         self.voxels = {}
+        self.scene_objects = []
+        self.active_object = None
         self.angle = 0.65
         self.elevation = 0.55
         self.zoom = 1.0
@@ -180,7 +182,7 @@ class VoxelWindow(ttk.Frame):
         ttk.Button(view, text='⛶  Сбросить вид', command=self.reset_view).pack(fill='x', pady=(6, 0))
 
     def build_hierarchy_panel(self, master):
-        """Display-only scene hierarchy; no model objects are created."""
+        """Scene hierarchy with independent editable voxel objects."""
         panel = ttk.Frame(master, style='Card.TFrame', width=220, padding=6)
         panel.pack_propagate(False)
 
@@ -218,29 +220,26 @@ class VoxelWindow(ttk.Frame):
         tree = tk.Canvas(panel, bg=VIEW_BG, bd=0, highlightthickness=0,
                          relief='flat', takefocus=False)
         tree.pack(fill='both', expand=True)
-        groups = (
-            ('Окружение', ('Земля', 'Дорога')),
-            ('Персонажи', ('Игрок', 'Слизь')),
-        )
+        groups = ('Окружение', 'Персонажи')
         expanded = {0, 1}
-        selected = None
         visible_rows = []
         row_height = 30
 
         def redraw(event=None):
             tree.delete('all')
             visible_rows.clear()
-            for group_index, (name, children) in enumerate(groups):
+            for group_index, name in enumerate(groups):
                 visible_rows.append((group_index, None, name))
                 if group_index in expanded:
-                    visible_rows.extend((group_index, index, child)
-                                        for index, child in enumerate(children))
+                    visible_rows.extend((group_index, index, obj['name'])
+                                        for index, obj in enumerate(self.scene_objects)
+                                        if obj['group'] == group_index)
             width = max(1, tree.winfo_width())
             for index, (group_index, child_index, name) in enumerate(visible_rows):
                 y = index * row_height
                 cy = y + row_height // 2
                 is_group = child_index is None
-                if selected == (group_index, child_index):
+                if child_index is not None and child_index == self.active_object:
                     tree.create_rectangle(1, y + 1, width - 2, y + row_height - 1,
                                           fill='#3c2b1d', outline=ACCENT_HOVER)
                 if is_group:
@@ -255,7 +254,6 @@ class VoxelWindow(ttk.Frame):
                                  fill=TEXT, font=('Segoe UI', 10))
 
         def select_row(event):
-            nonlocal selected
             index = event.y // row_height
             if index >= len(visible_rows):
                 return
@@ -265,14 +263,79 @@ class VoxelWindow(ttk.Frame):
                     expanded.remove(group_index)
                 else:
                     expanded.add(group_index)
-            else:
-                selected = (group_index, child_index)
+            elif child_index is not None:
+                self.activate_scene_object(child_index)
             redraw()
+
+        menu = tk.Menu(tree, tearoff=False)
+        def context_menu(event):
+            index = event.y // row_height
+            group = visible_rows[index][0] if index < len(visible_rows) else 0
+            menu.delete(0, 'end')
+            def create():
+                expanded.add(group)
+                self.create_scene_object(group)
+                redraw()
+            menu.add_command(label='Создать объект', command=create)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
         tree.bind('<Configure>', redraw)
         tree.bind('<Button-1>', select_row)
+        tree.bind('<Button-3>', context_menu)
+        self.redraw_hierarchy = redraw
         self.hierarchy_tree = tree
         return panel
+
+    def store_scene_object(self):
+        if self.active_object is not None:
+            obj = self.scene_objects[self.active_object]
+            obj.update(size=self.size, voxels=self.voxels,
+                       offset=self.world_offset, undo=self.undo_stack, redo=self.redo_stack)
+
+    def activate_scene_object(self, index):
+        if index == self.active_object:
+            return
+        self.store_scene_object()
+        obj = self.scene_objects[index]
+        self.active_object = index
+        self.size, self.voxels = obj['size'], obj['voxels']
+        self.world_offset = obj['offset']
+        self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.layer.set('Все')
+        self.reset_view()
+        self.invalidate_model()
+        self.redraw_hierarchy()
+
+    def create_scene_object(self, group):
+        self.store_scene_object()
+        x = max((obj['offset'][0] + obj['size'][0]
+                 for obj in self.scene_objects), default=-1) + 1
+        voxels = VoxelMap()
+        voxels[0, 0, 0] = self.edit_color
+        self.scene_objects.append(dict(name=f'Объект {len(self.scene_objects) + 1}',
+                                       group=group, size=(1, 1, 1), voxels=voxels,
+                                       offset=(x, 0, 0), undo=[], redo=[]))
+        self.activate_scene_object(len(self.scene_objects) - 1)
+        self.dirty = True
+        self.parent.voxel_title(self)
+
+    def scene_geometry(self):
+        self.store_scene_object()
+        result = VoxelMap()
+        for obj in self.scene_objects:
+            for cell, color in obj['voxels'].items():
+                position = tuple(cell[i] + obj['offset'][i] for i in range(3))
+                result[position] = color
+                result.heights.pop(position, None)
+                if cell in obj['voxels'].heights:
+                    result.heights[position] = obj['voxels'].heights[cell]
+        return result
 
     def dispatch_key(self,e):
         if e.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
@@ -318,10 +381,30 @@ class VoxelWindow(ttk.Frame):
     def set_text(self,raw):
         size,vox=parse_voxels(raw)
         self.size,self.voxels=normalize_model(vox)
+        data = raw if isinstance(raw, dict) else json.loads(raw)
+        objects = []
+        for entry in data.get('scene_objects', []):
+            obj_size, obj_voxels = parse_voxels(entry['model'])
+            offset = tuple(entry['offset'])
+            if len(offset) != 3 or any(type(n) is not int for n in offset):
+                raise ValueError('Некорректная позиция объекта')
+            if not obj_voxels or entry['group'] not in (0, 1):
+                raise ValueError('Некорректный объект сцены')
+            objects.append(dict(name=str(entry['name']), group=entry['group'],
+                                size=obj_size, voxels=obj_voxels, offset=offset,
+                                undo=[], redo=[]))
+        self.scene_objects = objects or [dict(name='Модель', group=0, size=self.size,
+                                              voxels=self.voxels, offset=(0, 0, 0),
+                                              undo=[], redo=[])]
+        self.active_object = 0
+        obj = self.scene_objects[0]
+        self.size, self.voxels = obj['size'], obj['voxels']
+        self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
         self.dirty=False
         self.undo_stack.clear()
         self.redo_stack.clear()
-        self.world_offset=(0,0,0)
+        self.world_offset=obj['offset']
+        self.redraw_hierarchy()
         self.selected_cell=None
         self.selection.clear()
         self.pointer=None
@@ -349,7 +432,13 @@ class VoxelWindow(ttk.Frame):
                 return False
             path=Path(destination)
         try:
+            self.store_scene_object()
             data = model_data(self.size, self.voxels)
+            data['scene_objects'] = [
+                dict(name=obj['name'], group=obj['group'], offset=list(obj['offset']),
+                     model=model_data(obj['size'], obj['voxels']))
+                for obj in self.scene_objects
+            ]
             self.parent.add_sketch_data(str(self), data)
             save_json(data, path)
         except (OSError,ValueError) as e:
@@ -366,7 +455,7 @@ class VoxelWindow(ttk.Frame):
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.obj',filetypes=[('OBJ','*.obj')])
         if path:
             try:
-                export_obj(path,self.voxels)
+                export_obj(path,self.scene_geometry())
             except OSError as e:
                 messagebox.showerror('OBJ',str(e),parent=self)
 
@@ -720,6 +809,9 @@ class VoxelWindow(ttk.Frame):
         self.commit_edit(result)
 
     def commit_edit(self,result):
+        if not result[1]:
+            self.status.set('Нельзя удалить последний воксель объекта')
+            return
         self.undo_stack.append((self.size,self.voxels,self.world_offset))
         if len(self.undo_stack)>50:
             self.undo_stack.pop(0)
@@ -1032,6 +1124,19 @@ class VoxelWindow(ttk.Frame):
                     corners.append((p[0]-w/2,p[1]-d/2,p[2]-h/2))
                 center=tuple(sum(p[i] for p in corners)/4 for i in range(3))
                 faces.append((axis,sign,tuple(corners),center,fill))
+        self.store_scene_object()
+        for index, obj in enumerate(self.scene_objects):
+            if index == self.active_object:
+                continue
+            offset = tuple(obj['offset'][i] - self.world_offset[i] for i in range(3))
+            for normal, points, color in surface_faces(obj['voxels']):
+                axis = next(i for i, value in enumerate(normal) if value)
+                corners = tuple(tuple(p[i] + offset[i] - self.size[i] / 2
+                                      for i in range(3)) for p in points)
+                center = tuple(sum(p[i] for p in corners) / 4 for i in range(3))
+                shade = 0.98 if axis == 2 else 0.78 if axis == 0 else 0.60
+                fill = tuple(int(int(color[i:i+2], 16) * shade) for i in (1, 3, 5))
+                faces.append((axis, normal[axis], corners, center, fill))
         self._faces=faces
         self._face_layer=layer
         self._voxel_count=len(vox)
