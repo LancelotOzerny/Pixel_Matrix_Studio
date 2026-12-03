@@ -181,46 +181,96 @@ class VoxelWindow(ttk.Frame):
 
     def build_hierarchy_panel(self, master):
         """Display-only scene hierarchy; no model objects are created."""
-        panel = ttk.Frame(master, style='Card.TFrame', width=220, padding=8)
+        panel = ttk.Frame(master, style='Card.TFrame', width=220, padding=6)
         panel.pack_propagate(False)
-        ttk.Label(panel, text='Иерархия', style='CardTitle.TLabel').pack(
-            fill='x', padx=4, pady=(2, 8))
-        tk.Frame(panel, bg=BORDER, height=1).pack(fill='x', padx=8)
 
-        style = ttk.Style(panel)
-        style.configure('Hierarchy.Treeview', background=VIEW_BG,
-                        fieldbackground=VIEW_BG, foreground=TEXT,
-                        borderwidth=0, rowheight=27, font=('Segoe UI', 10))
-        style.map('Hierarchy.Treeview', background=[('selected', ACCENT)],
-                  foreground=[('selected', TEXT)])
-        tree = ttk.Treeview(panel, style='Hierarchy.Treeview',
-                            show='tree', selectmode='browse', takefocus=False)
-        tree.column('#0', width=190, minwidth=80, stretch=True)
-        tree.pack(fill='both', expand=True, padx=6, pady=6)
+        # Draw crisp, transparent icons independently of the native Tk theme.
+        def make_icon(kind):
+            image = Image.new('RGBA', (20, 20))
+            draw = ImageDraw.Draw(image)
+            if kind == 'hierarchy':
+                for offset in (10, 5, 0):
+                    draw.line([(2, 5 + offset), (10, 1 + offset),
+                               (18, 5 + offset), (10, 9 + offset),
+                               (2, 5 + offset)], fill=ACCENT_HOVER, width=2)
+            elif kind == 'folder':
+                draw.polygon([(2, 4), (8, 4), (10, 6), (18, 6),
+                              (18, 16), (2, 16)], fill=ACCENT_HOVER)
+                draw.line([(3, 7), (17, 7)], fill='#ffbc68')
+            else:
+                draw.line([(10, 2), (17, 6), (17, 14), (10, 18),
+                           (3, 14), (3, 6), (10, 2),
+                           (17, 6), (10, 10), (3, 6)], fill=TEXT, width=1)
+                draw.line([(10, 10), (10, 18)], fill=TEXT, width=1)
+            return ImageTk.PhotoImage(image, master=panel)
 
-        folder = tk.PhotoImage(master=tree, width=16, height=16)
-        folder.put(ACCENT, to=(1, 3, 7, 6))
-        folder.put(ACCENT_HOVER, to=(1, 5, 15, 13))
-        cube = tk.PhotoImage(master=tree, width=16, height=16)
-        for x, y in ((7, 1), (8, 1), (5, 2), (6, 2), (9, 2), (10, 2),
-                     (3, 3), (4, 3), (11, 3), (12, 3), (2, 4), (13, 4),
-                     (4, 5), (11, 5), (5, 6), (6, 6), (9, 6), (10, 6),
-                     (7, 7), (8, 7), (3, 12), (4, 12), (11, 12), (12, 12),
-                     (5, 13), (6, 13), (9, 13), (10, 13), (7, 14), (8, 14)):
-            cube.put(TEXT, to=(x, y))
-        for x in (2, 13):
-            cube.put(TEXT, to=(x, 5, x + 1, 12))
-        cube.put(TEXT, to=(7, 8, 8, 14))
-        tree._hierarchy_icons = (folder, cube)
+        heading_icon = make_icon('hierarchy')
+        folder_icon = make_icon('folder')
+        object_icon = make_icon('cube')
+        panel.hierarchy_icons = (heading_icon, folder_icon, object_icon)
+        ttk.Label(panel, text='Иерархия', image=heading_icon, compound='left',
+                  padding=(4, 2), style='CardTitle.TLabel').pack(
+                      fill='x', pady=(2, 6))
+        tk.Frame(panel, bg=BORDER, height=1).pack(fill='x', pady=(0, 5))
 
-        for index, (name, children) in enumerate((
-                ('Окружение', ('Земля', 'Дорога')),
-                ('Персонажи', ('Игрок', 'Слизь')))):
-            group = tree.insert('', 'end', iid=f'group_{index}',
-                                text=name, image=folder, open=True)
-            for child_index, child in enumerate(children):
-                tree.insert(group, 'end', iid=f'object_{index}_{child_index}',
-                            text=child, image=cube)
+        # A borderless canvas gives explicit control over row spacing,
+        # centered disclosure arrows and the thin orange selection outline.
+        tree = tk.Canvas(panel, bg=VIEW_BG, bd=0, highlightthickness=0,
+                         relief='flat', takefocus=False)
+        tree.pack(fill='both', expand=True)
+        groups = (
+            ('Окружение', ('Земля', 'Дорога')),
+            ('Персонажи', ('Игрок', 'Слизь')),
+        )
+        expanded = {0, 1}
+        selected = None
+        visible_rows = []
+        row_height = 30
+
+        def redraw(event=None):
+            tree.delete('all')
+            visible_rows.clear()
+            for group_index, (name, children) in enumerate(groups):
+                visible_rows.append((group_index, None, name))
+                if group_index in expanded:
+                    visible_rows.extend((group_index, index, child)
+                                        for index, child in enumerate(children))
+            width = max(1, tree.winfo_width())
+            for index, (group_index, child_index, name) in enumerate(visible_rows):
+                y = index * row_height
+                cy = y + row_height // 2
+                is_group = child_index is None
+                if selected == (group_index, child_index):
+                    tree.create_rectangle(1, y + 1, width - 2, y + row_height - 1,
+                                          fill='#3c2b1d', outline=ACCENT_HOVER)
+                if is_group:
+                    if group_index in expanded:
+                        points = (7, cy - 3, 15, cy - 3, 11, cy + 2)
+                    else:
+                        points = (8, cy - 4, 8, cy + 4, 13, cy)
+                    tree.create_polygon(*points, fill=TEXT, outline='')
+                icon_x = 29 if is_group else 49
+                tree.create_image(icon_x, cy, image=folder_icon if is_group else object_icon)
+                tree.create_text(icon_x + 16, cy, text=name, anchor='w',
+                                 fill=TEXT, font=('Segoe UI', 10))
+
+        def select_row(event):
+            nonlocal selected
+            index = event.y // row_height
+            if index >= len(visible_rows):
+                return
+            group_index, child_index, _ = visible_rows[index]
+            if child_index is None and event.x <= 20:
+                if group_index in expanded:
+                    expanded.remove(group_index)
+                else:
+                    expanded.add(group_index)
+            else:
+                selected = (group_index, child_index)
+            redraw()
+
+        tree.bind('<Configure>', redraw)
+        tree.bind('<Button-1>', select_row)
         self.hierarchy_tree = tree
         return panel
 
