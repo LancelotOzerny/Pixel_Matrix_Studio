@@ -35,6 +35,8 @@ class VoxelWindow(ttk.Frame):
         self.group_parents = [None, None]
         self.scene_mode = tk.StringVar(master=self, value='Обычный режим')
         self.object_drag = None
+        self._focus_job = None
+        self._move_axes = []
         self.selected_group = None
         self.active_object = None
         self.angle = 0.65
@@ -127,7 +129,10 @@ class VoxelWindow(ttk.Frame):
         self.pencil_menu=tk.Menu(self, tearoff=False)
         for index,height in enumerate(('1','0.75','0.5','0.25'),1):
             self.pencil_menu.add_command(label=height,accelerator=str(index),command=lambda h=height:self.choose_height(h))
+        self.move_button = ToolIconButton(tools, assets/'pan.png', lambda: self.canvas.focus_set())
+        Tooltip(self.move_button, 'Перемещение объекта по осям')
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
+        self.orbit_button = orbit
         orbit.pack(fill='x', pady=1)
         Tooltip(orbit,'Вращение (R)')
         self.template_button=self.tool_buttons['template']
@@ -320,6 +325,19 @@ class VoxelWindow(ttk.Frame):
                 drag_start = (event.x, event.y)
             redraw()
 
+        def focus_row(event):
+            index = int(tree.canvasy(event.y)) // row_height
+            if 0 <= index < len(visible_rows):
+                group, child, _, depth = visible_rows[index]
+                if event.x >= tree.winfo_width() - 30 or event.x <= 20 + depth * 20:
+                    return 'break'
+                if child is None:
+                    self.select_scene_group(group)
+                else:
+                    self.activate_scene_object(child)
+                self.focus_scene_selection()
+            return 'break'
+
         def drag_row(event):
             nonlocal drag_target
             if drag_source is None or abs(event.x - drag_start[0]) + abs(event.y - drag_start[1]) < 6:
@@ -371,6 +389,7 @@ class VoxelWindow(ttk.Frame):
 
         tree.bind('<Configure>', redraw)
         tree.bind('<Button-1>', select_row)
+        tree.bind('<Double-Button-1>', focus_row)
         tree.bind('<B1-Motion>', drag_row)
         tree.bind('<ButtonRelease-1>', drop_row)
         tree.bind('<Button-3>', context_menu)
@@ -412,6 +431,8 @@ class VoxelWindow(ttk.Frame):
         if index == self.active_object:
             self.redraw_hierarchy()
             return
+        self.cancel_camera_focus()
+        old_offset = self.world_offset
         self.store_scene_object()
         obj = self.scene_objects[index]
         self.active_object = index
@@ -422,7 +443,7 @@ class VoxelWindow(ttk.Frame):
         self.selected_cell = None
         self.pointer = None
         self.layer.set('Все')
-        self.reset_view()
+        self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
         self.invalidate_model()
         self.redraw_hierarchy()
 
@@ -640,11 +661,101 @@ class VoxelWindow(ttk.Frame):
         return 'break'
 
     def update_scene_mode_tools(self):
-        for name, button in self.tool_buttons.items():
-            if name in ('select', 'pan') or self.is_edit_mode():
+        self.move_button.pack_forget()
+        self.orbit_button.pack_forget()
+        self.template_label.pack_forget()
+        for button in self.tool_buttons.values():
+            button.pack_forget()
+        if self.is_edit_mode():
+            for button in self.tool_buttons.values():
                 button.pack(pady=1)
-            else:
-                button.pack_forget()
+            self.orbit_button.pack(fill='x', pady=1)
+        else:
+            self.move_button.pack(pady=1)
+            self.move_button.set_active(True)
+
+    def cancel_camera_focus(self):
+        if self._focus_job is not None:
+            self.after_cancel(self._focus_job)
+            self._focus_job = None
+
+    def scene_selection_bounds(self):
+        self.store_scene_object()
+        objects = [self.scene_objects[i] for i in self.selected_scene_indices()]
+        if not objects:
+            return None
+        low = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))
+        high = tuple(max(obj['offset'][i] + obj['size'][i] for obj in objects)
+                     for i in range(3))
+        return low, high
+
+    def focus_scene_selection(self):
+        bounds = self.scene_selection_bounds()
+        if bounds is None:
+            return
+        self.cancel_camera_focus()
+        low, high = bounds
+        end = tuple((low[i]+high[i])/2-self.world_offset[i] for i in range(3))
+        distance = max(1, math.sqrt(sum((high[i]-low[i])**2 for i in range(3)))/2)*2.8
+        start = self.target
+        initial_distance, initial_zoom = self.camera_distance, self.zoom
+        initial_pan = (self.pan_x, self.pan_y)
+
+        def frame(step):
+            self._focus_job = None
+            t = step/24
+            ease = t*t*(3-2*t)
+            self.target = tuple(start[i]+(end[i]-start[i])*ease for i in range(3))
+            self.camera_distance = initial_distance+(distance-initial_distance)*ease
+            self.zoom = initial_zoom+(1-initial_zoom)*ease
+            self.pan_x, self.pan_y = (v*(1-ease) for v in initial_pan)
+            self.schedule_draw()
+            if step < 24:
+                self._focus_job = self.after(16, lambda: frame(step+1))
+        frame(0)
+
+    def draw_move_axes(self, project, in_front, quality):
+        self.canvas.delete('move_axes')
+        self._move_axes = []
+        if self.is_edit_mode():
+            return
+        bounds = self.scene_selection_bounds()
+        if bounds is None or not any(self.object_is_visible(i) for i in self.selected_scene_indices()):
+            return
+        low, high = bounds
+        center = tuple((low[i]+high[i])/2-self.world_offset[i]-self.size[i]/2 for i in range(3))
+        if not in_front((center,)):
+            return
+        start = tuple(v/quality for v in project(center))
+        for axis, color, label in ((0, '#f05252', 'X'), (1, '#66c65b', 'Y'), (2, '#4b9dff', 'Z')):
+            point = tuple(center[i]+(1 if i == axis else 0) for i in range(3))
+            if not in_front((point,)):
+                continue
+            end = tuple(v/quality for v in project(point))
+            dx, dy = end[0]-start[0], end[1]-start[1]
+            pixels = math.hypot(dx, dy)
+            if pixels < 0.1:
+                continue
+            ux, uy = dx/pixels, dy/pixels
+            tip = (start[0]+ux*76, start[1]+uy*76)
+            self.canvas.create_line(*start, *tip, fill=color, width=3,
+                                    arrow='last', arrowshape=(11, 14, 5), tags='move_axes')
+            self.canvas.create_text(tip[0]+ux*12, tip[1]+uy*12, text=label,
+                                    fill=color, font=('Segoe UI Semibold', 10), tags='move_axes')
+            self._move_axes.append((axis, start, tip, ux, uy, pixels))
+        self.canvas.tag_raise('move_axes')
+
+    def begin_axis_drag(self, x, y):
+        candidates = []
+        for axis, start, tip, ux, uy, pixels in self._move_axes:
+            along = (x-start[0])*ux+(y-start[1])*uy
+            perpendicular = abs((x-start[0])*uy-(y-start[1])*ux)
+            if 10 <= along <= 90 and perpendicular <= 9:
+                candidates.append((perpendicular, axis, ux, uy, pixels))
+        if not candidates:
+            return None
+        _, axis, ux, uy, pixels = min(candidates)
+        return axis, x, y, ux, uy, pixels, 0
 
     def selected_scene_indices(self):
         if self.selected_group is not None:
@@ -653,6 +764,7 @@ class VoxelWindow(ttk.Frame):
         return [] if self.active_object is None else [self.active_object]
 
     def move_scene_selection(self, delta):
+        self.cancel_camera_focus()
         self.store_scene_object()
         indices = self.selected_scene_indices()
         if not indices:
@@ -686,7 +798,9 @@ class VoxelWindow(ttk.Frame):
                                origin[1] + x - origin[0], z), undo=[], redo=[])
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
+            old_offset = self.world_offset
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+            self.target = tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
             self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
         self.scene_structure_changed()
 
@@ -777,6 +891,7 @@ class VoxelWindow(ttk.Frame):
         return False if ans is None else self.save() if ans else True
 
     def dispose(self):
+        self.cancel_camera_focus()
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)
             self._pending_draw=None
@@ -899,26 +1014,21 @@ class VoxelWindow(ttk.Frame):
                 messagebox.showerror('OBJ',str(e),parent=self)
 
     def move_view(self,dx,dy):
-        self.pan_x+=dx
-        self.pan_y+=dy
-        self.limit_camera()
+        self.cancel_camera_focus()
+        a, b = math.cos(self.angle), math.sin(self.angle)
+        s, t = math.sin(self.elevation), math.cos(self.elevation)
+        right, down = (a, -b, 0), (s*b, s*a, -t)
+        focal = max(1, min(self.canvas.winfo_width(), self.canvas.winfo_height())) * 1.18 * self.zoom
+        scale = self.camera_distance / focal
+        self.target = tuple(self.target[i] - scale * (dx*right[i] + dy*down[i]) for i in range(3))
         self.schedule_draw()
 
     def limit_camera(self):
-        # Keep a generous four-model-width workspace, without resetting orbit.
-        radius=max(1,math.sqrt(sum(n*n for n in self.size))/2)
-        self.target=tuple(max(-1.5*n,min(2.5*n,self.target[i])) for i,n in enumerate(self.size))
-        reach=math.sqrt(sum(max(abs(self.target[i]),abs(self.size[i]-self.target[i]))**2 for i in range(3)))
-        old=self.camera_distance
-        self.camera_distance=max(old,reach+radius*0.35+0.1)
-        if self.camera_distance>old:
-            self.zoom=min(8,self.zoom*self.camera_distance/old)
-        self.camera_distance=min(self.camera_distance,max(radius*8,reach+radius))
-        if hasattr(self,'canvas'):
-            self.pan_x=max(-self.canvas.winfo_width()*2,min(self.canvas.winfo_width()*2,self.pan_x))
-            self.pan_y=max(-self.canvas.winfo_height()*2,min(self.canvas.winfo_height()*2,self.pan_y))
+        # The camera is shared by the scene, not bounded by the active model.
+        self.camera_distance = max(0.1, self.camera_distance)
 
     def reset_view(self):
+        self.cancel_camera_focus()
         self._axis_view = None
         self.pan_x=self.pan_y=0
         self.angle,self.elevation,self.zoom=0.65,0.55,1.0
@@ -927,6 +1037,7 @@ class VoxelWindow(ttk.Frame):
         self.schedule_draw()
 
     def set_axis_view(self, axis, sign):
+        self.cancel_camera_focus()
         if self._axis_view == (axis, sign):
             sign = -sign
         self._axis_view = (axis, sign)
@@ -937,15 +1048,13 @@ class VoxelWindow(ttk.Frame):
         self.schedule_draw()
 
     def left_press(self,e):
+        self.cancel_camera_focus()
         if not self.is_edit_mode():
-            if self.edit_tool.get() == 'pan':
-                self.middle_press(e)
-                return
-            hit = self.pick_scene_object(e.x, e.y)
-            if hit is not None:
-                if hit not in self.selected_scene_indices():
+            self.object_drag = self.begin_axis_drag(e.x, e.y)
+            if self.object_drag is None:
+                hit = self.pick_scene_object(e.x, e.y)
+                if hit is not None:
                     self.activate_scene_object(hit)
-                self.object_drag = (e.x, e.y)
             return
         tool=self.edit_tool.get()
         if tool=='pan':
@@ -963,14 +1072,13 @@ class VoxelWindow(ttk.Frame):
 
     def left_motion(self,e):
         if not self.is_edit_mode():
-            if self.middle_drag:
-                self.middle_motion(e)
-            elif self.object_drag is not None:
-                x, y = self.object_drag
-                if abs(e.x-x) >= 24 or abs(e.y-y) >= 24:
-                    dx, dy = round((e.x-x)/24), round((y-e.y)/24)
-                    self.move_scene_selection((dx, dy, 0))
-                    self.object_drag = (e.x, e.y)
+            if self.object_drag is not None:
+                axis, x, y, ux, uy, pixels, applied = self.object_drag
+                total = round(((e.x-x)*ux + (e.y-y)*uy) / pixels)
+                if total != applied:
+                    delta = tuple(total-applied if i == axis else 0 for i in range(3))
+                    self.move_scene_selection(delta)
+                    self.object_drag = (axis, x, y, ux, uy, pixels, total)
             return
         if self._panning:
             x,y=self.last
@@ -986,8 +1094,6 @@ class VoxelWindow(ttk.Frame):
     def left_release(self,e):
         if not self.is_edit_mode():
             self.object_drag = None
-            if self.middle_drag:
-                self.middle_release(e)
             return
         if self.selection_stroke:
             self.continue_selection(e)
@@ -1431,6 +1537,7 @@ class VoxelWindow(ttk.Frame):
                                     font=('Segoe UI Semibold', 10), tags='axes')
 
     def right_press(self,e):
+        self.cancel_camera_focus()
         self._right_origin=(e.x,e.y)
         self._right_moved=False
         self.last=(e.x,e.y)
@@ -1543,6 +1650,7 @@ class VoxelWindow(ttk.Frame):
         self.schedule_draw()
 
     def scale(self,factor):
+        self.cancel_camera_focus()
         self.zoom=max(0.15,min(8,self.zoom*factor))
         self.limit_camera()
         self.schedule_draw()
@@ -1745,6 +1853,7 @@ class VoxelWindow(ttk.Frame):
         else:
             self.canvas.itemconfigure(self._image_item,image=self._image)
         self.draw_axes(ch, right, down)
+        self.draw_move_axes(project, in_front, quality)
         self.view_gizmo.draw(right, down, view)
         self.undo_button.state(['!disabled' if self.undo_stack else 'disabled'])
         self.redo_button.state(['!disabled' if self.redo_stack else 'disabled'])
