@@ -90,6 +90,10 @@ def document_data(document: PixelDocument) -> dict:
 
 
 def save_document(document: PixelDocument, path: str | Path) -> None:
+    save_json(document_data(document), path)
+
+
+def save_json(data: dict, path: str | Path) -> None:
     # Replace only after a complete write; a failed write leaves the source intact.
     import os
     import tempfile
@@ -99,7 +103,7 @@ def save_document(document: PixelDocument, path: str | Path) -> None:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(document_data(document), stream, ensure_ascii=False, indent=2)
+            json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
         os.replace(temporary, path)
     finally:

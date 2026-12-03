@@ -25,7 +25,7 @@ class VoxelMap(dict):
         return result
 
 def parse_voxels(raw):
-    obj = json.loads(raw)
+    obj = raw if isinstance(raw, dict) else json.loads(raw)
     if not isinstance(obj, dict) or obj.get('mode', 'voxel') != 'voxel':
         raise ValueError('Expected voxel JSON object')
     size = obj.get('size')

@@ -5,11 +5,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
-from PIL import Image, ImageTk
-
 from .editor import TRANSPARENT
 from .localization import tr
-from .theme import ACCENT_HOVER, BORDER, PANEL, TEXT
+from .theme import ACCENT_HOVER, BORDER, PANEL, TEXT, VIEW_BG
+from .tool_panel import load_tool_icon
 
 
 def color_hex(color):
@@ -17,25 +16,32 @@ def color_hex(color):
 
 
 def parse_hex_color(value):
-    value = value.strip()
-    if not re.fullmatch(r'#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?', value):
+    digits = value.strip().removeprefix('#')
+    if not re.fullmatch(r'[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?', digits):
         return None
-    digits = value[1:]
     if len(digits) == 3:
         digits = ''.join(component * 2 for component in digits)
     digits += 'FF' if len(digits) == 6 else ''
     return tuple(int(digits[index:index + 2], 16) for index in (0, 2, 4, 6))
 
 
-def swatch(canvas, x, y, color, size=26):
+def swatch(canvas, x, y, color, size=26, height=None):
     red, green, blue, alpha = color
+    height = size if height is None else height
+    if alpha == 255:
+        canvas.create_polygon(x + 5, y, x + size - 5, y, x + size, y, x + size, y + 5,
+                              x + size, y + height - 5, x + size, y + height,
+                              x + size - 5, y + height, x + 5, y + height, x, y + height,
+                              x, y + height - 5, x, y + 5, x, y,
+                              smooth=True, fill=color_hex(color))
+        return
     cell = min(8, max(4, size // 16))
-    for yy in range(0, size, cell):
+    for yy in range(0, height, cell):
         for xx in range(0, size, cell):
             base = 95 if (xx // cell + yy // cell) % 2 else 155
             rgb = tuple(round(component * alpha / 255 + base * (255 - alpha) / 255)
                         for component in (red, green, blue))
-            canvas.create_rectangle(x + xx, y + yy, x + min(xx + cell, size), y + min(yy + cell, size),
+            canvas.create_rectangle(x + xx, y + yy, x + min(xx + cell, size), y + min(yy + cell, height),
                                     fill=color_hex((*rgb, 255)), outline='')
 
 
@@ -43,13 +49,13 @@ class PalettePanel(ttk.Frame):
     """UI only: image data changes are delegated to application callbacks."""
 
     WIDTH = 200
-    COLOR_SIZE = 34
+    COLOR_SIZE = 40
     SWATCH_PADDING = 2
     MIN_GAP = 2
     ADD_COLOR = object()
 
     def __init__(self, master, on_select, on_add, on_delete, on_edit, on_eyedropper, on_color_dialog, include_transparent=True):
-        super().__init__(master, width=self.WIDTH, style='Panel.TFrame')
+        super().__init__(master, width=self.WIDTH, style='Card.TFrame')
         self.include_transparent=include_transparent
         self.on_select, self.on_add, self.on_delete = on_select, on_add, on_delete
         self.on_edit, self.on_eyedropper, self.on_color_dialog = on_edit, on_eyedropper, on_color_dialog
@@ -58,19 +64,20 @@ class PalettePanel(ttk.Frame):
         self._add_hovered = self._add_pressed = False
         self._add_release_job = None
 
-        self.title_label = ttk.Label(self, text=tr('palette.title'), background=PANEL)
-        self.title_label.pack(pady=(10, 0))
-        self._separator().pack(fill='x', padx=10, pady=(5, 10))
-        self.current = tk.Canvas(self, height=self.WIDTH - 20, bg=PANEL, highlightthickness=0)
-        self.current.pack(fill='x', padx=10)
+        self.current = tk.Canvas(self, height=104, bg=VIEW_BG, highlightthickness=0)
+        self.current.pack(fill='x', padx=10, pady=(10, 0))
         self.current.bind('<Configure>', self._resize_current)
-        controls = ttk.Frame(self, style='Panel.TFrame')
+        controls = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
         controls.pack(fill='x', padx=10, pady=(8, 0))
         self.hex_value = tk.StringVar()
-        self.hex_entry = ttk.Entry(controls, textvariable=self.hex_value, width=12, justify='center')
+        self.hex_entry = ttk.Entry(controls, textvariable=self.hex_value, width=9)
         self.hex_entry.pack(side='left', fill='x', expand=True)
         self.hex_entry.bind('<Return>', self._commit_hex)
         self.hex_entry.bind('<FocusOut>', self._commit_hex)
+        self.hex_entry.bind('<<Copy>>', self._copy_entry_hex)
+        self.hex_entry.bind('<<Paste>>', self._paste_entry_hex)
+        self.hex_entry.bind('<Control-KeyPress>', self._hex_shortcut)
+        self.hex_entry.bind('<Button-3>', self._hex_menu)
         ttk.Button(controls, text='⌖', width=2, cursor='hand2', command=lambda:self.on_eyedropper()).pack(side='left', padx=(6, 0))
         self.color_button = ttk.Button(controls, text='◉', width=2, cursor='hand2', command=lambda:self.on_color_dialog())
         self.color_button.pack(side='left', padx=(4, 0))
@@ -81,13 +88,12 @@ class PalettePanel(ttk.Frame):
         self.color_button.configure(image=picker_icon, text='')
         self._separator().pack(fill='x', padx=10, pady=(5, 10))
 
-        colors_body = ttk.Frame(self, style='Panel.TFrame')
-        colors_body.pack(fill='both', expand=True, padx=10)
-        self.grid_canvas = tk.Canvas(colors_body, bg=PANEL, highlightthickness=0)
+        colors_body = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        colors_body.pack(fill='both', expand=True, padx=10, pady=(0, 8))
+        self.grid_canvas = tk.Canvas(colors_body, height=96, width=1, bg=VIEW_BG, highlightthickness=0)
         scroll = ttk.Scrollbar(colors_body, orient='vertical', command=self.grid_canvas.yview)
         self.scrollbar = scroll
         self.grid_canvas.configure(yscrollcommand=scroll.set)
-        scroll.pack(side='right', fill='y')
         self.grid_canvas.pack(side='left', fill='both', expand=True)
         self.grid_canvas.bind('<Button-1>', self._choose)
         self.grid_canvas.bind('<Button-3>', self._context_menu)
@@ -98,18 +104,10 @@ class PalettePanel(ttk.Frame):
             widget.bind('<MouseWheel>', self._scroll_colors)
             widget.bind('<Button-4>', self._scroll_colors)
             widget.bind('<Button-5>', self._scroll_colors)
-        self._separator().pack(fill='x', padx=10, pady=(5, 10))
-        footer = ttk.Frame(self, style='Panel.TFrame')
-        footer.pack(fill='x', padx=10, pady=(0, 10))
-        ttk.Button(footer, text=tr('new_document.create'), cursor='hand2', command=lambda:self.on_add()).pack(side='right')
-
-        footer.destroy()
-
     @staticmethod
     def _load_icon(filename):
         root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
-        icon = Image.open(root / 'assets' / 'icons' / filename).convert('RGBA')
-        return ImageTk.PhotoImage(icon.resize((18, 18), Image.Resampling.LANCZOS))
+        return load_tool_icon(root / 'assets' / 'icons' / filename, 18)
 
     def destroy(self):
         if self._add_release_job is not None:
@@ -130,12 +128,7 @@ class PalettePanel(ttk.Frame):
             self._draw_colors()
         self._set_hex(selected)
 
-    def refresh_text(self):
-        self.title_label.configure(text=tr('palette.title'))
-
     def _resize_current(self, event):
-        if self.current.winfo_height() != event.width:
-            self.current.configure(height=event.width)
         self._draw_current()
 
     def _resize_grid(self, event):
@@ -143,28 +136,37 @@ class PalettePanel(ttk.Frame):
 
     def _draw_current(self):
         self.current.delete('all')
-        size = min(self.current.winfo_width(), self.current.winfo_height())
-        if size <= 2:
+        width, height = self.current.winfo_width(), self.current.winfo_height()
+        if width < 12 or height < 12:
             return
-        swatch(self.current, 1, 1, self.selected, size - 2)
-        self.current.create_rectangle(1, 1, size - 2, size - 2, outline=ACCENT_HOVER, width=2)
+        swatch(self.current, 1, 1, self.selected, width - 2, height - 2)
 
     def _draw_colors(self):
         canvas = self.grid_canvas
         canvas.delete('all')
         width = max(1, canvas.winfo_width())
         cell_size = self.COLOR_SIZE + self.SWATCH_PADDING * 2
+        pitch = cell_size + self.MIN_GAP
+        full_width = canvas.master.winfo_width()
+        full_columns = max(1, (full_width + self.MIN_GAP) // pitch)
+        total_colors = len(self.colors) + 1
+        rows_without_scrollbar = (total_colors + full_columns - 1) // full_columns
+        if rows_without_scrollbar * pitch > canvas.winfo_height():
+            self.scrollbar.pack(side='right', fill='y', before=canvas)
+        else:
+            self.scrollbar.pack_forget()
+            canvas.yview_moveto(0)
         self._columns = max(1, (width + self.MIN_GAP) // (cell_size + self.MIN_GAP))
         gap = max(self.MIN_GAP, (width - self._columns * cell_size) / (self._columns + 1))
         self._cells = []
         for index, color in enumerate([*self.colors, self.ADD_COLOR]):
             column, row = index % self._columns, index // self._columns
             x = round(gap + column * (cell_size + gap)) + self.SWATCH_PADDING
-            y = row * (cell_size + self.MIN_GAP) + self.SWATCH_PADDING
+            y = row * pitch + self.SWATCH_PADDING
             self._cells.append((x, y, color))
             if color is self.ADD_COLOR:
                 canvas.create_rectangle(x, y, x + self.COLOR_SIZE, y + self.COLOR_SIZE,
-                                        fill=ACCENT_HOVER if self._add_pressed else PANEL,
+                                        fill=ACCENT_HOVER if self._add_pressed else VIEW_BG,
                                         outline=ACCENT_HOVER if self._add_hovered else BORDER, width=1)
                 canvas.create_text(x + self.COLOR_SIZE / 2, y + self.COLOR_SIZE / 2,
                                    text='+', fill='#ffffff' if self._add_pressed else
@@ -176,7 +178,7 @@ class PalettePanel(ttk.Frame):
                 canvas.create_rectangle(x - 2, y - 2, x + self.COLOR_SIZE + 2, y + self.COLOR_SIZE + 2,
                                         outline=ACCENT_HOVER, width=2)
         rows = max(1, (len(self.colors) + self._columns) // self._columns)
-        canvas.configure(scrollregion=(0, 0, width, rows * (cell_size + self.MIN_GAP)))
+        canvas.configure(scrollregion=(0, 0, width, rows * pitch))
 
     def _scroll_colors(self, event):
         if getattr(event, 'delta', 0):
@@ -192,18 +194,57 @@ class PalettePanel(ttk.Frame):
         self._updating_hex = True
         self.hex_value.set(color_hex(color))
         disabled = color == TRANSPARENT
-        self.hex_entry.state(['disabled'] if disabled else ['!disabled'])
         self.color_button.state(['disabled'] if disabled else ['!disabled'])
         self._updating_hex = False
 
     def _commit_hex(self, event=None):
-        if self._updating_hex or self.selected == TRANSPARENT:
+        if self._updating_hex:
             return
         color = parse_hex_color(self.hex_value.get())
-        if color is None:
+        if color is None or color == self.selected:
             self._set_hex(self.selected)
-            return
-        self.on_edit(self.selected, color)
+        elif self.selected == TRANSPARENT:
+            self.on_select(color)
+        else:
+            self.on_edit(self.selected, color)
+        if event is not None and event.keysym == 'Return':
+            return 'break'
+
+    def _copy_entry_hex(self, event=None):
+        value = self.hex_value.get()
+        if self.hex_entry.selection_present():
+            start = self.hex_entry.index('sel.first')
+            end = self.hex_entry.index('sel.last')
+            value = value[start:end]
+        self.clipboard_clear()
+        self.clipboard_append(value)
+        return 'break'
+
+    def _paste_entry_hex(self, event=None):
+        try:
+            color = parse_hex_color(self.clipboard_get())
+        except tk.TclError:
+            return 'break'
+        if color is not None:
+            self.hex_value.set(color_hex(color))
+            self._commit_hex()
+        return 'break'
+
+    def _hex_shortcut(self, event):
+        # Windows reports the same virtual key codes under the Russian layout.
+        key = event.keysym.lower()
+        if sys.platform == 'win32' and 65 <= event.keycode <= 90:
+            key = chr(event.keycode).lower()
+        if key == 'c':
+            return self._copy_entry_hex()
+        if key == 'v':
+            return self._paste_entry_hex()
+
+    def _hex_menu(self, event):
+        menu = tk.Menu(self.hex_entry, tearoff=False)
+        menu.add_command(label=tr('palette.copy_hex'), command=self._copy_entry_hex)
+        menu.add_command(label=tr('palette.paste_hex'), command=self._paste_entry_hex)
+        menu.tk_popup(event.x_root, event.y_root)
 
     def _color_at(self, event):
         x, y = event.x, self.grid_canvas.canvasy(event.y)

@@ -2,7 +2,7 @@ import tkinter as tk
 import json
 import random
 from dataclasses import replace
-from .editor import Editor, BLACK, TRANSPARENT
+from .editor import Editor, BLACK, SHAPE_TOOLS, TRANSPARENT
 from .localization import localization, tr
 from .palette import PalettePanel, Tooltip, color_hex
 from .tool_panel import FloatingToolPanel, ToolIconButton
@@ -18,6 +18,7 @@ from .parser import PixelFormatError, load_document, save_document
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
 from .settings_schema import FieldType, all_fields, categories
+from .sketch import SKETCH_KEY, SketchImage, SketchPanel
 from .viewport import PixelViewport
 from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 
@@ -27,11 +28,13 @@ class PixelStudioApp(tk.Tk):
         super().__init__()
         apply_theme(self)
         self._set_window_icon()
-        self.geometry("1050x720")
+        self.geometry(f'{min(1440, int(self.winfo_screenwidth() * .94))}x'
+                      f'{min(880, int(self.winfo_screenheight() * .88))}')
         self.minsize(650, 400)
         self.active_tool = "pencil"
         self.current_color = BLACK
         self.selection_clipboard = None
+        self.voxel_clipboard = None
         self._palette_color_target = None
         self.voxel_tabs = {}
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
@@ -102,6 +105,7 @@ class PixelStudioApp(tk.Tk):
             (tr('menu.image'), [(tr('image.resize'), self.show_resize_dialog),
                                  (tr('image.duplicate'), self.duplicate_document)]),
             (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
+                     (tr('sketch.open'), self.open_sketch),
                      (None, None),
                      (tr('menu.zoom_in'), lambda: self.viewport.zoom_in()),
                      (tr('menu.zoom_out'), lambda: self.viewport.zoom_out()),
@@ -131,6 +135,13 @@ class PixelStudioApp(tk.Tk):
                 menu.add_cascade(label=tr('menu.language'), menu=language_menu)
             self.mode_menus.append(menu)
             button.configure(command=lambda b=button, m=menu, idx=len(self.mode_menus)-1: self.show_mode_menu(b,m,idx))
+        new_menu = self._popup_menu()
+        new_menu.add_command(label='2D', command=self.create_document)
+        new_menu.add_command(label='3D', command=self.open_voxel_mode)
+        new_button = ttk.Button(self.header, text='+', width=3, style='Toolbar.TButton')
+        new_button.configure(command=lambda: new_menu.tk_popup(
+            new_button.winfo_rootx(), new_button.winfo_rooty() + new_button.winfo_height()))
+        new_button.pack(side='left', padx=(12, 0))
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
@@ -167,7 +178,7 @@ class PixelStudioApp(tk.Tk):
             [('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
             [(tr('menu.zoom_in'),lambda:voxel.scale(1.12)),(tr('menu.zoom_out'),lambda:voxel.scale(1/1.12)),
              (tr('menu.fit'),voxel.reset_view),(tr('menu.center'),voxel.reset_view),
-             ('Настройки сетки',voxel.configure_grid)]
+             ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch)]
         ]
         for label,action in groups[index]:
             current.add_command(label=label,command=action)
@@ -179,7 +190,7 @@ class PixelStudioApp(tk.Tk):
     def active_voxel(self):
         return self.voxel_tabs.get(self.notebook.select()) if hasattr(self,'notebook') else None
 
-    def open_voxel_mode(self, path=None):
+    def open_voxel_mode(self, path=None, data=None):
         from .voxel_ui import VoxelWindow
         if path:
             path=Path(path).resolve()
@@ -190,7 +201,9 @@ class PixelStudioApp(tk.Tk):
         frame=VoxelWindow(self.notebook,self)
         if path:
             try:
-                frame.set_text(path.read_text(encoding='utf-8-sig'))
+                if data is None:
+                    data = json.loads(path.read_text(encoding='utf-8-sig'))
+                frame.set_text(data)
                 frame.path=path
                 self._add_recent_file(path)
             except (OSError,ValueError) as exc:
@@ -198,7 +211,10 @@ class PixelStudioApp(tk.Tk):
                 messagebox.showerror('JSON',str(exc),parent=self)
                 return
         self.voxel_tabs[str(frame)]=frame
-        self.notebook.add(frame,text='3D · '+(path.name if path else 'Новый проект'))
+        self.notebook.add(frame, text=path.name if path else 'Новый проект',
+                          image=self.notebook.badges['3D'], compound='left')
+        if data is not None:
+            self._restore_sketch(str(frame), data.get(SKETCH_KEY))
         self.empty_viewport.pack_forget()
         self.notebook.pack(fill='both',expand=True)
         self.notebook.select(frame)
@@ -206,7 +222,8 @@ class PixelStudioApp(tk.Tk):
 
     def voxel_title(self,frame):
         if str(frame) in self.voxel_tabs:
-            self.notebook.tab(frame,text='3D · '+(frame.path.name if frame.path else 'Новый проект')+(' *' if frame.dirty else ''))
+            dirty = frame.dirty or self.sketch_is_dirty(str(frame))
+            self.notebook.tab(frame,text=(frame.path.name if frame.path else 'Новый проект')+(' *' if dirty else ''))
 
     def load_voxel_file(self):
         path=filedialog.askopenfilename(parent=self,filetypes=[('JSON','*.json')])
@@ -230,7 +247,9 @@ class PixelStudioApp(tk.Tk):
         for tool in self.tool_titles:
             self.tool_titles[tool] = tr(f'tools.{tool}')
         self._update_tooltips()
-        self.palette_panel.refresh_text()
+        self.palette_title.configure(text=tr('palette.title'))
+        for panel in self.sketch_panels.values():
+            panel.refresh_text()
         for _, viewport in self.tabs.values():
             viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
         self.empty_viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
@@ -343,7 +362,8 @@ class PixelStudioApp(tk.Tk):
         document = viewport.editor.document
         duplicate = replace(document, palette=dict(document.palette), metadata=dict(document.metadata),
                             name=tr('image.duplicate_name', name=document.name), source=None)
-        self._show_document(duplicate)
+        sketch = self.sketch_panels.get(str(viewport))
+        self._show_document(duplicate, inherited_sketch=sketch.sketch if sketch else None)
 
     def _populate_recent_menu(self):
         self.recent_menu.delete(0, 'end')
@@ -442,18 +462,40 @@ class PixelStudioApp(tk.Tk):
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        panes = tk.PanedWindow(body, orient='horizontal', bg=BORDER, bd=0, sashwidth=5,
+        panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0, sashwidth=9,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
         panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
         self.editor_panes = panes
-        self._palette_width_initialized = False
+        self._palette_mode = None
+        self._palette_widths = {'2D': 200, '3D': 320}
         self._palette_width_adjustment = None
         self.workspace = ttk.Frame(panes)
-        self.palette_panel = PalettePanel(panes, self.select_color, self.add_palette_color,
+        self.palette_sidebar = ttk.Frame(panes)
+        self.sketch_panels: dict[str, SketchPanel] = {}
+        self._shown_sketch = None
+        self._sketch_height_adjustment = None
+        self.inspector_bar = ttk.Frame(self.palette_sidebar)
+        self.inspector_bar.pack(fill='x', pady=(36, 7))
+        self.sketch_split = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+                                          sashwidth=9, sashrelief='flat', opaqueresize=True)
+        self.sketch_split.pack(fill='both', expand=True)
+        self.palette_controls = ttk.Frame(self.sketch_split)
+        self.sketch_area = ttk.Frame(self.sketch_split)
+        self.sketch_split.add(self.palette_controls, stretch='always')
+        self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
+                                        style='Selected.Inspector.TButton', command=self._show_palette)
+        self.palette_title.pack(side='left', padx=(0, 3))
+        self.templates_button = ttk.Button(self.inspector_bar, text='Шаблоны', style='Inspector.TButton',
+                                           command=lambda: self.active_voxel.show_templates(self.templates_button))
+        self.properties_button = ttk.Button(self.inspector_bar, text='Свойства', style='Inspector.TButton',
+                                            command=self._show_inspector_properties)
+        self._shown_voxel = None
+        self.palette_panel = PalettePanel(self.palette_controls, self.select_color, self.add_palette_color,
                                           self.delete_palette_color, self.edit_palette_color,
                                           self.activate_eyedropper, self.choose_palette_color)
+        self.palette_panel.pack(fill='both', expand=True)
         panes.add(self.workspace, minsize=300)
-        panes.add(self.palette_panel, minsize=200, width=200)
+        panes.add(self.palette_sidebar, minsize=200, width=200)
         panes.bind('<Configure>', self._schedule_palette_width_limit, add='+')
         panes.bind('<B1-Motion>', self._schedule_palette_width_limit, add='+')
         self.notebook = ClosableNotebook(self.workspace, on_close=self.close_tab)
@@ -466,11 +508,11 @@ class PixelStudioApp(tk.Tk):
         self.tool_buttons = {}
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         assets = resource_root / 'assets' / 'icons'
-        for tool in ('select', 'pencil', 'eraser', 'fill', 'eyedropper', 'pan'):
+        for index, tool in enumerate(('select', 'pencil', 'eraser', 'fill', 'eyedropper', 'pan') + SHAPE_TOOLS):
             title = tr(f'tools.{tool}')
             button = ToolIconButton(tools, assets / f'{tool}.png',
                                     command=lambda tool=tool: self.select_tool(tool))
-            button.pack(pady=3)
+            button.grid(row=index % 6, column=index // 6, padx=2, pady=3)
             self.tool_buttons[tool] = button
             self.tool_titles[tool] = title
             self.tool_tooltips[tool] = Tooltip(button, title)
@@ -480,7 +522,19 @@ class PixelStudioApp(tk.Tk):
         self._update_tooltips()
         self.palette_panel.update_colors(None, self.current_color)
         self.status = tk.StringVar(value=tr('status.empty'))
-        ttk.Label(container, textvariable=self.status, style='Status.TLabel').pack(fill='x')
+        status_bar = ttk.Frame(container, style='Panel.TFrame')
+        status_bar.pack(fill='x')
+        self.status_label = ttk.Label(status_bar, textvariable=self.status, style='Status.TLabel')
+        self.status_label.pack(side='left', fill='x', expand=True)
+        self.zoom_controls = ttk.Frame(status_bar, style='Panel.TFrame')
+        self.zoom_label = ttk.Label(self.zoom_controls, style='Status.TLabel', width=6, anchor='center')
+        self.zoom_label.pack(side='left')
+        ttk.Button(self.zoom_controls, text='−', width=2, style='Toolbar.TButton',
+                   command=lambda: self.active_voxel.scale(1 / 1.12)).pack(side='left')
+        self.zoom_scale = ttk.Scale(self.zoom_controls, from_=-1.9, to=2.1, length=100)
+        self.zoom_scale.pack(side='left', padx=4)
+        ttk.Button(self.zoom_controls, text='+', width=2, style='Toolbar.TButton',
+                   command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
     def _schedule_palette_width_limit(self, event=None):
         if self._palette_width_adjustment is None:
@@ -489,13 +543,178 @@ class PixelStudioApp(tk.Tk):
     def _limit_palette_width(self):
         self._palette_width_adjustment = None
         panes = self.editor_panes
-        if panes.winfo_width() <= 1 or not self.palette_panel.winfo_exists():
+        if panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
             return
-        maximum = min(300, max(200, panes.winfo_width() - 300))
-        current = self.palette_panel.winfo_width()
-        target = 200 if not self._palette_width_initialized else min(max(current, 200), maximum)
-        self._palette_width_initialized = True
-        panes.sash_place(0, max(300, panes.winfo_width() - target), 0)
+        mode = '3D' if self.active_voxel else '2D'
+        sash = int(panes.cget('sashwidth'))
+        maximum = min(360 if mode == '3D' else 300, max(200, panes.winfo_width() - 300 - sash))
+        current = self.palette_sidebar.winfo_width()
+        if mode != self._palette_mode:
+            if self._palette_mode is not None:
+                self._palette_widths[self._palette_mode] = current
+            current = self._palette_widths[mode]
+        self._palette_mode = mode
+        target = min(max(current, 200), maximum)
+        panes.sash_place(0, panes.winfo_width() - target - sash, 0)
+
+    def _show_palette(self):
+        voxel = self._shown_voxel
+        if voxel is None:
+            self.palette_panel.pack(fill='both', expand=True)
+        else:
+            voxel.layer_card.pack_forget()
+            self.palette_panel.pack(fill='x', before=voxel.inspector)
+        self.palette_title.configure(style='Selected.Inspector.TButton')
+        self.properties_button.configure(style='Inspector.TButton')
+        self._schedule_sketch_height_limit()
+
+    def _show_inspector_properties(self):
+        voxel = self.active_voxel
+        if voxel is None:
+            return
+        self.palette_panel.pack_forget()
+        voxel.layer_card.pack(fill='x', before=voxel.inspector)
+        self.palette_title.configure(style='Inspector.TButton')
+        self.properties_button.configure(style='Selected.Inspector.TButton')
+        self._schedule_sketch_height_limit()
+
+    def open_sketch(self):
+        key = self.notebook.select()
+        if not key:
+            messagebox.showinfo(tr('sketch.title'), tr('sketch.no_project'), parent=self)
+            return
+        panel = self.sketch_panels.get(key)
+        if panel and panel.sketch:
+            panel.canvas.focus_set()
+        else:
+            self._choose_sketch(key)
+
+    def _choose_sketch(self, key):
+        selected = filedialog.askopenfilename(
+            parent=self, title=tr('sketch.title'),
+            filetypes=[(tr('sketch.images'), '*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff'),
+                       (tr('files.all'), '*')])
+        if not selected:
+            return
+        try:
+            sketch = SketchImage.open(Path(selected))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(tr('sketch.title'), str(exc), parent=self)
+            return
+        self._set_sketch(key, sketch, dirty=True)
+        self._sketch_changed(key)
+
+    def _remove_sketch(self, key):
+        self.sketch_panels[key].set_sketch(None, dirty=True)
+        self._sketch_changed(key)
+
+    def _set_sketch(self, key, sketch, *, dirty=False):
+        if key not in self.sketch_panels:
+            self.sketch_panels[key] = SketchPanel(
+                self.sketch_area, lambda: self._sketch_eyedropper(key),
+                lambda color: self._pick_sketch_color(key, color),
+                lambda: self._choose_sketch(key), lambda: self._remove_sketch(key))
+        self.sketch_panels[key].set_sketch(sketch, dirty=dirty)
+
+    def _restore_sketch(self, key, payload):
+        if payload is None:
+            return
+        try:
+            sketch = SketchImage.from_project(payload)
+        except ValueError as exc:
+            messagebox.showwarning(tr('sketch.title'), str(exc), parent=self)
+            return
+        self._set_sketch(key, sketch)
+
+    def _sync_sketch(self):
+        panel = self.sketch_panels.get(self.notebook.select())
+        if panel is not None and panel.sketch is None:
+            panel = None
+        if panel is not self._shown_sketch:
+            previous = self._shown_sketch
+            self._shown_sketch = panel
+            if previous is not None:
+                previous.pack_forget()
+            if previous is None and panel is not None:
+                self.sketch_split.paneconfigure(self.palette_controls, stretch='never')
+                self.sketch_split.add(self.sketch_area, minsize=56, stretch='always')
+            elif panel is None:
+                self.sketch_split.forget(self.sketch_area)
+                self.sketch_split.paneconfigure(self.palette_controls, stretch='always')
+            if panel is not None:
+                panel.pack(fill='both', expand=True)
+            self._schedule_sketch_height_limit()
+        self.refresh_sketch_tool()
+
+    def _schedule_sketch_height_limit(self):
+        if self._sketch_height_adjustment is None:
+            self._sketch_height_adjustment = self.after_idle(self._size_sketch_layout)
+
+    def _size_sketch_layout(self):
+        has_sketch = self._shown_sketch is not None
+        color_height, colors_height = (32, 48) if has_sketch else (104, 96)
+        for widget, height in ((self.palette_panel.current, color_height),
+                               (self.palette_panel.grid_canvas, colors_height)):
+            if int(widget.cget('height')) != height:
+                widget.configure(height=height)
+        if has_sketch:
+            self.update_idletasks()
+            minimum = self.palette_controls.winfo_reqheight()
+            self.sketch_split.paneconfigure(self.palette_controls, minsize=minimum)
+            chrome = self.winfo_height() - self.sketch_split.winfo_height()
+            self.minsize(650, max(400, chrome + minimum + 65))
+        else:
+            self.sketch_split.paneconfigure(self.palette_controls, minsize=0)
+            self.minsize(650, 400)
+        self._sketch_height_adjustment = None
+
+    def _close_sketch(self, key):
+        panel = self.sketch_panels.pop(key, None)
+        if panel is not None:
+            if self._shown_sketch is panel:
+                self._sync_sketch()
+            panel.destroy()
+
+    def _sketch_changed(self, key):
+        if key in self.voxel_tabs:
+            self.voxel_title(self.voxel_tabs[key])
+            self._sync_sketch()
+        else:
+            self._editor_changed(self.tabs[key][1])
+
+    def _sketch_eyedropper(self, key):
+        if key != self.notebook.select():
+            return False
+        voxel = self.active_voxel
+        if voxel:
+            return voxel.edit_tool.get() == 'eyedropper'
+        return self.active_tool == 'eyedropper' or self._palette_color_target is not None
+
+    def refresh_sketch_tool(self):
+        if self._shown_sketch is not None:
+            self._shown_sketch.refresh_tool()
+
+    def _pick_sketch_color(self, key, color):
+        voxel = self.voxel_tabs.get(key)
+        if voxel is None:
+            if not self.pick_palette_color(color):
+                self.select_color(color)
+        elif color[3] != 0:
+            voxel.palette_select((*color[:3], 255))
+
+    def add_sketch_data(self, key, data):
+        panel = self.sketch_panels.get(key)
+        if panel is not None and panel.sketch is not None:
+            data[SKETCH_KEY] = panel.sketch.project_data()
+
+    def sketch_is_dirty(self, key):
+        panel = self.sketch_panels.get(key)
+        return panel is not None and panel.dirty
+
+    def mark_sketch_saved(self, key):
+        panel = self.sketch_panels.get(key)
+        if panel is not None:
+            panel.dirty = False
 
     def _make_settings_ui(self) -> None:
         self.settings_window: tk.Toplevel | None = None
@@ -778,6 +997,30 @@ class PixelStudioApp(tk.Tk):
     def _tab_changed(self, event: tk.Event | None = None) -> None:
         panel=self.palette_panel
         voxel=self.active_voxel
+        if voxel is not self._shown_voxel:
+            self.palette_panel.pack_forget()
+            previous = self._shown_voxel
+            if previous is not None and previous.inspector.winfo_exists():
+                previous.inspector.pack_forget()
+                previous.layer_card.pack_forget()
+            self._shown_voxel = voxel
+            if voxel is not None:
+                self.templates_button.pack(side='left', padx=(0, 3))
+                self.properties_button.pack(side='left')
+                voxel.inspector.pack(fill='x')
+                self.zoom_controls.pack(side='right', padx=(0, 10), before=self.status_label)
+                self.zoom_label.configure(textvariable=voxel.zoom_percent)
+                self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
+            else:
+                self.templates_button.pack_forget()
+                self.properties_button.pack_forget()
+                self.zoom_controls.pack_forget()
+                self.zoom_scale.configure(command='', variable='')
+                self.zoom_label.configure(textvariable='', text='')
+            self._show_palette()
+            self._schedule_palette_width_limit()
+        self.status_label.configure(textvariable=voxel.status if voxel else self.status)
+        self._sync_sketch()
         if voxel:
             self.tool_panel.detach()
             panel.include_transparent=False
@@ -790,7 +1033,6 @@ class PixelStudioApp(tk.Tk):
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
             voxel.canvas.focus_set()
-            self.status.set('3D')
             return
         panel.include_transparent=True
         panel.on_select=self.select_color
@@ -816,6 +1058,7 @@ class PixelStudioApp(tk.Tk):
                 return
             self.voxel_tabs.pop(selected)
             self.notebook.forget(selected)
+            self._close_sketch(selected)
             voxel.dispose()
             if not self.tabs and not self.voxel_tabs:
                 self.notebook.pack_forget()
@@ -831,6 +1074,7 @@ class PixelStudioApp(tk.Tk):
         if tab is None:
             return
         self.notebook.forget(selected)
+        self._close_sketch(selected)
         tab[1].destroy()
         if not self.tabs and not self.voxel_tabs:
             self.notebook.pack_forget()
@@ -976,7 +1220,7 @@ class PixelStudioApp(tk.Tk):
             path = Path(path).resolve()
             raw=json.loads(path.read_text(encoding='utf-8-sig'))
             if isinstance(raw,dict) and (raw.get('mode')=='voxel' or ('layers' in raw and isinstance(raw.get('size'),list) and len(raw['size'])==3)):
-                self.open_voxel_mode(path)
+                self.open_voxel_mode(path, raw)
                 return
             for tab_id, (opened_document, _) in self.tabs.items():
                 if opened_document.source and opened_document.source.resolve() == path:
@@ -992,7 +1236,12 @@ class PixelStudioApp(tk.Tk):
         self._add_recent_file(path)
         self._show_document(document)
 
-    def _show_document(self, document: PixelDocument) -> None:
+    def _show_document(self, document: PixelDocument, inherited_sketch=None) -> None:
+        payload = document.metadata.get(SKETCH_KEY)
+        if SKETCH_KEY in document.metadata:
+            metadata = dict(document.metadata)
+            del metadata[SKETCH_KEY]
+            document = replace(document, metadata=metadata)
         image = document.to_image()
         viewport = PixelViewport(self.notebook, self.settings.background_color)
         viewport.set_checkerboard(self.settings.checkerboard_background)
@@ -1005,7 +1254,12 @@ class PixelStudioApp(tk.Tk):
         viewport.on_selection_menu = lambda event: self.show_selection_menu(viewport, event)
         viewport.set_grid(self.settings.grid_width, self.settings.grid_height, self.settings.grid_color)
         self.tabs[str(viewport)] = (document, viewport)
-        self.notebook.add(viewport, text=document.source.name if document.source else document.name)
+        self.notebook.add(viewport, text=document.source.name if document.source else document.name,
+                          image=self.notebook.badges['2D'], compound='left')
+        if inherited_sketch is not None:
+            self._set_sketch(str(viewport), inherited_sketch)
+        else:
+            self._restore_sketch(str(viewport), payload)
         self.empty_viewport.pack_forget()
         self.notebook.pack(fill="both", expand=True)
         self.notebook.select(viewport)
@@ -1044,6 +1298,7 @@ class PixelStudioApp(tk.Tk):
         for _, viewport in self.tabs.values():
             viewport.tool = tool
             viewport.canvas.configure(cursor='fleur' if tool == 'pan' else 'crosshair')
+        self.refresh_sketch_tool()
 
     def select_color(self, color):
         self.current_color = color
@@ -1053,17 +1308,25 @@ class PixelStudioApp(tk.Tk):
 
     def activate_eyedropper(self):
         """Arm the palette-only eyedropper without changing the editor tool."""
-        if self.current_color == (0, 0, 0, 0) or self.viewport.editor is None:
+        if self.viewport.editor is None:
             return
         self._palette_color_target = self.current_color
         self.status.set(tr('status.palette_pick'))
+        self.refresh_sketch_tool()
 
     def pick_palette_color(self, color):
         target = self._palette_color_target
         if target is None:
             return False
         self._palette_color_target = None
-        self.edit_palette_color(target, color)
+        if target == TRANSPARENT:
+            self.select_color(color)
+        else:
+            self.edit_palette_color(target, color)
+        self.refresh_sketch_tool()
+        document = self.document
+        if document is not None:
+            self.status.set(tr('status.document', width=document.width, height=document.height, name=document.name))
         return True
 
     def choose_palette_color(self):
@@ -1125,7 +1388,7 @@ class PixelStudioApp(tk.Tk):
         document = editor.document
         self.tabs[key] = (document, viewport)
         name = document.source.name if document.source else document.name
-        self.notebook.tab(key, text=name + (' *' if editor.dirty else ''))
+        self.notebook.tab(key, text=name + (' *' if editor.dirty or self.sketch_is_dirty(key) else ''))
         if self.viewport is viewport:
             self._tab_changed()
 
@@ -1158,7 +1421,9 @@ class PixelStudioApp(tk.Tk):
                 messagebox.showerror(tr('dialogs.json_save'), tr('messages.file_open_elsewhere'), parent=self)
                 return False
         try:
-            save_document(document, path)
+            metadata = dict(document.metadata)
+            self.add_sketch_data(key, metadata)
+            save_document(replace(document, metadata=metadata), path)
         except (OSError, ValueError) as exc:
             messagebox.showerror(tr('dialogs.save_json_error'), str(exc), parent=self)
             return False
@@ -1168,12 +1433,13 @@ class PixelStudioApp(tk.Tk):
         editor.undo_stack = [replace(doc, source=path) for doc in editor.undo_stack]
         editor.redo_stack = [replace(doc, source=path) for doc in editor.redo_stack]
         editor.saved = editor.document
+        self.mark_sketch_saved(key)
         self._editor_changed(viewport)
         return True
 
     def _confirm_close(self, tab_id):
         document, viewport = self.tabs[tab_id]
-        if not viewport.editor.dirty:
+        if not viewport.editor.dirty and not self.sketch_is_dirty(tab_id):
             return True
         answer = messagebox.askyesnocancel(tr('dialogs.unsaved'),
             tr('messages.save_changes', name=document.source.name if document.source else document.name), parent=self)

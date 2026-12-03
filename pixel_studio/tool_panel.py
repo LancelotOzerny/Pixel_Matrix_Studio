@@ -4,20 +4,26 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 
-from .theme import PANEL, RAISED, HOVER, ACCENT, BORDER, MUTED
+from .theme import PANEL, RAISED, HOVER, ACCENT, ACCENT_HOVER, BORDER, MUTED
+
+
+def load_tool_icon(path, size):
+    with Image.open(path) as source:
+        image = source.convert('RGBA').resize((size, size), Image.Resampling.LANCZOS)
+    tone = image.convert('L').point(lambda value: round(150 + value * 100 / 255))
+    return ImageTk.PhotoImage(Image.merge('RGBA', (tone, tone, tone, image.getchannel('A'))))
 
 
 class ToolIconButton(tk.Canvas):
     """A larger image button whose artwork can be replaced in assets/icons."""
 
-    SIZE = 46
+    SIZE = 42
 
     def __init__(self, master, icon_path: Path, command):
         super().__init__(master, width=self.SIZE, height=self.SIZE, bg=PANEL,
                          highlightthickness=0, borderwidth=0, cursor='hand2')
         # Source PNG files stay at their native size; only their on-panel presentation is scaled.
-        image = Image.open(icon_path).convert('RGBA').resize((29, 29), Image.Resampling.LANCZOS)
-        self.image = ImageTk.PhotoImage(image)
+        self.image = load_tool_icon(icon_path, 28)
         self.command = command
         self.active = False
         self._draw()
@@ -41,7 +47,7 @@ class ToolIconButton(tk.Canvas):
             edge, edge - radius, edge, edge, edge - radius, edge,
             radius, edge, 1, edge, 1, edge - radius, 1, radius, 1, 1,
             smooth=True, splinesteps=12, fill=fill,
-            outline=ACCENT if self.active else BORDER, width=1)
+            outline=ACCENT_HOVER if self.active else BORDER, width=1)
         self.create_image(self.SIZE // 2, self.SIZE // 2, image=self.image)
 
 
@@ -49,10 +55,10 @@ class FloatingToolPanel(tk.Canvas):
     def __init__(self, master):
         super().__init__(master, highlightthickness=0, borderwidth=0)
         self.content = tk.Frame(self, bg=PANEL)
-        self._content_item = self.create_window(8, 23, window=self.content, anchor='nw')
+        self._content_item = self.create_window(5, 15, window=self.content, anchor='nw')
         self._target = None
         self._resize_binding = None
-        self._position = (12, 12)
+        self._position = (11, 16)
         self._drag_origin = None
         self.content.bind('<Configure>', self._layout)
         self.tag_bind('handle', '<ButtonPress-1>', self._start_drag)
@@ -80,8 +86,8 @@ class FloatingToolPanel(tk.Canvas):
         self.place_forget()
 
     def _layout(self, event=None):
-        width = self.content.winfo_reqwidth() + 16
-        height = self.content.winfo_reqheight() + 31
+        width = self.content.winfo_reqwidth() + 10
+        height = self.content.winfo_reqheight() + 21
         self.configure(width=width, height=height)
         self.delete('chrome')
         # Keep the entire outline inside the Canvas; otherwise Tk clips right and bottom strokes.
@@ -94,10 +100,8 @@ class FloatingToolPanel(tk.Canvas):
             smooth=True, splinesteps=16, fill=PANEL, outline=BORDER, tags='chrome')
         self.tag_lower('chrome', self._content_item)
         self.delete('handle')
-        self.create_rectangle(5, 4, width - 5, 20, fill=PANEL, outline='', tags='handle')
-        for offset in (-2, 2):
-            self.create_line(width / 2 - 9, 12 + offset, width / 2 + 9, 12 + offset,
-                             fill=MUTED, tags='handle')
+        self.create_rectangle(5, 4, width - 5, 14, fill=PANEL, outline='', tags='handle')
+        self.create_line(width / 2 - 8, 9, width / 2 + 8, 9, fill=MUTED, tags='handle')
         self._place()
 
     def _place(self, event=None):

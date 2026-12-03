@@ -2,15 +2,18 @@
 import math
 import json
 import sys
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
 from pathlib import Path
-from dataclasses import replace
-from .voxel import parse_voxels, surface_faces, export_obj
-from .voxel_edit import pick_voxel, apply_model_tool, normalize_model, model_json, make_template, stamp_template, template_placement, placement_valid
-from .theme import PANEL, RAISED, ACCENT, TEXT, BORDER
-from .palette import Tooltip, PalettePanel, parse_hex_color, color_hex
+from .voxel import VoxelMap, parse_voxels, surface_faces, export_obj
+from .voxel_edit import (pick_voxel, apply_model_tool, normalize_model, normalize_with_shift,
+                         model_data, make_template, stamp_template, template_placement,
+                         placement_valid, select_voxels, paste_voxels)
+from .view_gizmo import ViewGizmo
+from .parser import save_json
+from .theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
+from .palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
@@ -28,6 +31,8 @@ class VoxelWindow(ttk.Frame):
         self.angle = 0.65
         self.elevation = 0.55
         self.zoom = 1.0
+        self.zoom_slider = tk.DoubleVar(master=self, value=0)
+        self.zoom_percent = tk.StringVar(master=self, value='100%')
         self._faces = None
         self._face_layer = None
         self._pending_draw = None
@@ -46,7 +51,7 @@ class VoxelWindow(ttk.Frame):
         self._render_camera = None
         self.tool_buttons = {}
         self.pencil_height = '1'
-        self.voxel_clipboard = None
+        self._axis_view = None
         self.selected_cell = None
         self.selection=set()
         self.selection_mode='brush'
@@ -57,9 +62,9 @@ class VoxelWindow(ttk.Frame):
         self.middle_drag=False
         self.target=(0.5,0.5,0.5)
         self.camera_distance=2.8
-        self.grid_enabled=tk.BooleanVar(master=self,value=False)
+        self.grid_enabled=tk.BooleanVar(master=self,value=True)
         self.grid_step=tk.IntVar(master=self,value=1)
-        self.grid_color='#505963'
+        self.grid_color='#343945'
         self.grid_plane=tk.StringVar(master=self,value='XY')
         self.library_path=parent.settings_store.path.with_name('voxel_library.json')
         self.library=self.load_library()
@@ -70,14 +75,23 @@ class VoxelWindow(ttk.Frame):
         self._scene_cache=None
         self._right_moved=False
         bar = ttk.Frame(self)
-        bar.pack(fill='x', padx=8, pady=8)
-        ttk.Button(bar,text='Экспорт OBJ',command=self.export).pack(side='left',padx=3)
-        ttk.Label(bar,text='Слой Z:').pack(side='left',padx=(12,3))
-        self.layers = ttk.Combobox(bar,textvariable=self.layer,state='readonly',width=7)
-        self.layers.pack(side='left')
-        self.layers.bind('<<ComboboxSelected>>',lambda e:self.schedule_draw())
-        viewport=ttk.Frame(self)
-        viewport.pack(fill='both',expand=True,padx=8)
+        bar.pack(fill='x', pady=(7, 8))
+        self.undo_button = ttk.Button(bar, text='↶', width=3, command=self.history)
+        self.undo_button.pack(side='left', padx=(4, 2))
+        self.redo_button = ttk.Button(bar, text='↷', width=3, command=lambda: self.history(True))
+        self.redo_button.pack(side='left', padx=(0, 12))
+        Tooltip(self.undo_button, 'Отменить (Ctrl+Z)')
+        Tooltip(self.redo_button, 'Повторить (Ctrl+Y)')
+        ttk.Button(bar, text='Экспорт OBJ', command=self.export).pack(side='left')
+        ttk.Checkbutton(bar, text='Сетка', variable=self.grid_enabled,
+                        command=self.schedule_draw).pack(side='left', padx=(16, 5))
+        grid_button = ttk.Button(bar, text='▦', width=3, command=self.configure_grid)
+        grid_button.pack(side='left')
+        Tooltip(grid_button, 'Настройки сетки')
+        ttk.Button(bar, text='⛶', width=3, command=self.reset_view).pack(side='left', padx=(5, 0))
+        self._make_inspector(parent.palette_controls)
+        viewport=ttk.Frame(self, style='Card.TFrame', padding=1)
+        viewport.pack(fill='both', expand=True)
         self.floating_tools=FloatingToolPanel(viewport)
         tools=self.floating_tools.content
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent.parent))/'assets'/'icons'
@@ -87,43 +101,35 @@ class VoxelWindow(ttk.Frame):
             ('Удалить','erase','eraser',lambda:self.select_edit_tool('erase')),
             ('Закрасить','paint','fill',lambda:self.select_edit_tool('paint')),
             ('Пипетка','eyedropper','eyedropper',lambda:self.select_edit_tool('eyedropper')),
-            ('Переместить вид','pan','pan',lambda:self.select_edit_tool('pan')),
             ('Шаблоны','template','model',self.show_templates),
+            ('Переместить вид','pan','pan',lambda:self.select_edit_tool('pan')),
         ]:
             icon_path=assets/(icon+'.png')
             if icon=='model' and not icon_path.is_file():
                 icon_path=assets/'select.png'
             button=ToolIconButton(tools,icon_path,action)
-            button.pack(pady=3)
+            button.pack(pady=1)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
-        self.height_label=ttk.Label(tools,text='1')
-        self.height_label.pack()
-        self.color_button=tk.Label(tools,bg=self.edit_color,width=4,height=1)
-        self.color_button.pack(pady=3)
-        self.pencil_menu=tk.Menu(tools,tearoff=False)
+        self.pencil_menu=tk.Menu(self, tearoff=False)
         for index,height in enumerate(('1','0.75','0.5','0.25'),1):
             self.pencil_menu.add_command(label=height,accelerator=str(index),command=lambda h=height:self.choose_height(h))
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
-        orbit.pack(pady=1)
+        orbit.pack(fill='x', pady=1)
         Tooltip(orbit,'Вращение (R)')
         self.template_button=self.tool_buttons['template']
-        self.template_label=ttk.Label(tools,text='',wraplength=62)
-        self.template_label.pack()
-        self.selection_menu=tk.Menu(tools,tearoff=False)
+        self.template_label=ttk.Label(tools, text='', wraplength=42, background=PANEL)
+        self.selection_menu=tk.Menu(self, tearoff=False)
         self.selection_menu.add_command(label='Кисть',command=lambda:self.set_selection_mode('brush'))
         self.selection_menu.add_command(label='Область',command=lambda:self.set_selection_mode('area'))
-        ttk.Button(tools,text='⌂',width=3,command=self.reset_view).pack(pady=1)
-        self.select_edit_tool('1')
-        self.canvas = tk.Canvas(viewport,bg='#181c25',highlightthickness=0)
+        self.canvas = tk.Canvas(viewport,bg=VIEW_BG,highlightthickness=0)
         self.hierarchy_panel = self.build_hierarchy_panel(viewport)
         self.hierarchy_panel.pack(side='right', fill='y', padx=(6, 0))
         self.canvas.pack(side='left',fill='both',expand=True)
+        self.view_gizmo = ViewGizmo(viewport, self.set_axis_view)
+        self.view_gizmo.place(in_=self.canvas, relx=1, x=-8, y=8, anchor='ne')
         self.floating_tools.attach(self.canvas)
         self.canvas.bind('<Map>',lambda e:self.floating_tools.attach(self.canvas),add='+')
-        ttk.Checkbutton(bar,text='Сетка',variable=self.grid_enabled,command=self.schedule_draw).pack(side='left',padx=6)
-        ttk.Button(bar,text='Настройки сетки',command=self.configure_grid).pack(side='left')
-        ttk.Label(self,textvariable=self.status).pack(fill='x',padx=8,pady=4)
         self.canvas.bind('<Configure>',lambda e:self.schedule_draw(),add='+')
         self.canvas.bind('<ButtonPress-1>',self.left_press)
         self.canvas.bind('<Enter>',lambda e:self.canvas.focus_set())
@@ -144,23 +150,48 @@ class VoxelWindow(ttk.Frame):
         self.stroke_seen=set()
         self.stroke_active=False
         self.world_offset=(0,0,0)
+        self.select_edit_tool('1')
         self.set_text(EXAMPLE)
+
+    def _make_inspector(self, sidebar):
+        self.layer_card = ttk.Frame(sidebar, style='Card.TFrame', padding=10)
+        ttk.Label(self.layer_card, text='Слой Z', style='CardTitle.TLabel').pack(side='left')
+        self.layers = ttk.Combobox(self.layer_card, textvariable=self.layer, state='readonly', width=8)
+        self.layers.pack(side='right')
+        self.layers.bind('<<ComboboxSelected>>', lambda event: self.schedule_draw())
+
+        self.inspector = ttk.Frame(sidebar)
+        grid = ttk.Frame(self.inspector, style='Card.TFrame', padding=10)
+        grid.pack(fill='x', pady=(7, 0))
+        ttk.Label(grid, text='Сетка', style='CardTitle.TLabel').grid(row=0, column=0, sticky='w')
+        ttk.Checkbutton(grid, style='Card.TCheckbutton', variable=self.grid_enabled,
+                        command=self.schedule_draw).grid(row=0, column=1, sticky='e')
+        ttk.Label(grid, text='Цвет', style='Card.TLabel').grid(row=1, column=0, sticky='w')
+        self.grid_swatch = tk.Label(grid, background=self.grid_color, width=4, highlightthickness=1,
+                                    highlightbackground=BORDER)
+        self.grid_swatch.grid(row=1, column=1, sticky='e', pady=(5, 0))
+        ttk.Button(grid, text='Настройки сетки', command=self.configure_grid).grid(
+            row=2, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        grid.columnconfigure(0, weight=1)
+
+        view = ttk.Frame(self.inspector, style='Card.TFrame', padding=10)
+        view.pack(fill='x', pady=(7, 0))
+        ttk.Label(view, text='Вид', style='CardTitle.TLabel').pack(anchor='w')
+        ttk.Button(view, text='⛶  Сбросить вид', command=self.reset_view).pack(fill='x', pady=(6, 0))
 
     def build_hierarchy_panel(self, master):
         """Display-only scene hierarchy; no model objects are created."""
-        panel = tk.Frame(master, bg=PANEL, width=220,
-                         highlightbackground=BORDER, highlightthickness=1)
+        panel = ttk.Frame(master, style='Card.TFrame', width=220, padding=8)
         panel.pack_propagate(False)
-        tk.Label(panel, text='Иерархия', bg=PANEL, fg=TEXT,
-                 font=('Segoe UI Semibold', 11), anchor='w').pack(
-                     fill='x', padx=12, pady=(10, 8))
+        ttk.Label(panel, text='Иерархия', style='CardTitle.TLabel').pack(
+            fill='x', padx=4, pady=(2, 8))
         tk.Frame(panel, bg=BORDER, height=1).pack(fill='x', padx=8)
 
         style = ttk.Style(panel)
-        style.configure('Hierarchy.Treeview', background=PANEL,
-                        fieldbackground=PANEL, foreground=TEXT,
+        style.configure('Hierarchy.Treeview', background=VIEW_BG,
+                        fieldbackground=VIEW_BG, foreground=TEXT,
                         borderwidth=0, rowheight=27, font=('Segoe UI', 10))
-        style.map('Hierarchy.Treeview', background=[('selected', RAISED)],
+        style.map('Hierarchy.Treeview', background=[('selected', ACCENT)],
                   foreground=[('selected', TEXT)])
         tree = ttk.Treeview(panel, style='Hierarchy.Treeview',
                             show='tree', selectmode='browse', takefocus=False)
@@ -169,7 +200,7 @@ class VoxelWindow(ttk.Frame):
 
         folder = tk.PhotoImage(master=tree, width=16, height=16)
         folder.put(ACCENT, to=(1, 3, 7, 6))
-        folder.put('#e7a44d', to=(1, 5, 15, 13))
+        folder.put(ACCENT_HOVER, to=(1, 5, 15, 13))
         cube = tk.PhotoImage(master=tree, width=16, height=16)
         for x, y in ((7, 1), (8, 1), (5, 2), (6, 2), (9, 2), (10, 2),
                      (3, 3), (4, 3), (11, 3), (12, 3), (2, 4), (13, 4),
@@ -200,10 +231,13 @@ class VoxelWindow(ttk.Frame):
         if sys.platform=='win32' and 65<=e.keycode<=90:
             key=chr(e.keycode).lower()
         if e.state & 4:
-            actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
+            actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'x':self.cut_voxels,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
                      'o':self.parent.load_file,'n':self.parent.open_voxel_mode,'w':self.parent.close_tab}
             if key in actions:
                 actions[key]()
+            return 'break'
+        if key=='delete':
+            self.delete_voxels()
             return 'break'
         if key=='escape':
             return self.cancel_preview()
@@ -215,7 +249,7 @@ class VoxelWindow(ttk.Frame):
         return 'break'
 
     def confirm(self):
-        if not self.dirty:
+        if not self.dirty and not self.parent.sketch_is_dirty(str(self)):
             return True
         ans=messagebox.askyesnocancel('3D','Сохранить изменения JSON?',parent=self)
         return False if ans is None else self.save() if ans else True
@@ -224,6 +258,8 @@ class VoxelWindow(ttk.Frame):
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)
             self._pending_draw=None
+        self.inspector.destroy()
+        self.layer_card.destroy()
         self.destroy()
 
     def remember(self,path):
@@ -231,8 +267,6 @@ class VoxelWindow(ttk.Frame):
 
     def set_text(self,raw):
         size,vox=parse_voxels(raw)
-        if not vox:
-            raise ValueError('Модель должна содержать хотя бы один воксель')
         self.size,self.voxels=normalize_model(vox)
         self.dirty=False
         self.undo_stack.clear()
@@ -265,12 +299,15 @@ class VoxelWindow(ttk.Frame):
                 return False
             path=Path(destination)
         try:
-            path.write_text(model_json(self.size,self.voxels),encoding='utf-8')
+            data = model_data(self.size, self.voxels)
+            self.parent.add_sketch_data(str(self), data)
+            save_json(data, path)
         except (OSError,ValueError) as e:
             messagebox.showerror('JSON',str(e),parent=self)
             return False
         self.path=path
         self.dirty=False
+        self.parent.mark_sketch_saved(str(self))
         self.remember(path)
         self.parent.voxel_title(self)
         return True
@@ -304,10 +341,21 @@ class VoxelWindow(ttk.Frame):
             self.pan_y=max(-self.canvas.winfo_height()*2,min(self.canvas.winfo_height()*2,self.pan_y))
 
     def reset_view(self):
+        self._axis_view = None
         self.pan_x=self.pan_y=0
         self.angle,self.elevation,self.zoom=0.65,0.55,1.0
         self.target=tuple(n/2 for n in self.size)
         self.camera_distance=max(1,math.sqrt(sum(n*n for n in self.size))/2)*2.8
+        self.schedule_draw()
+
+    def set_axis_view(self, axis, sign):
+        if self._axis_view == (axis, sign):
+            sign = -sign
+        self._axis_view = (axis, sign)
+        self.angle = ((math.pi / 2 if sign > 0 else -math.pi / 2) if axis == 0
+                      else math.pi if axis == 1 and sign < 0 else 0)
+        self.elevation = sign * math.pi / 2 if axis == 2 else 0
+        self.canvas.focus_set()
         self.schedule_draw()
 
     def left_press(self,e):
@@ -412,7 +460,7 @@ class VoxelWindow(ttk.Frame):
         # Screen-space rectangle selects all projected voxel centers, including hidden ones.
         if self._render_camera is None or self.area_start is None:
             return set()
-        camera,right,down,view,focal,cw,ch,layer,px,py=self._render_camera
+        camera,right,down,view,focal,cw,ch,layer,px,py,ortho_scale=self._render_camera
         x0,x1=sorted((self.area_start[0],self.area_end[0]))
         y0,y1=sorted((self.area_start[1],self.area_end[1]))
         if x1-x0<3 and y1-y0<3:
@@ -427,8 +475,9 @@ class VoxelWindow(ttk.Frame):
             depth=-sum(rel[i]*view[i] for i in range(3))
             if depth<=.01:
                 continue
-            x=cw/2+px+focal*sum(rel[i]*right[i] for i in range(3))/depth
-            y=ch/2+py+focal*sum(rel[i]*down[i] for i in range(3))/depth
+            scale = ortho_scale if ortho_scale is not None else focal/depth
+            x=cw/2+px+scale*sum(rel[i]*right[i] for i in range(3))
+            y=ch/2+py+scale*sum(rel[i]*down[i] for i in range(3))
             if x0<=x<=x1 and y0<=y<=y1:
                 selected.add(cell)
         return selected
@@ -449,15 +498,16 @@ class VoxelWindow(ttk.Frame):
 
     def choose_height(self,height):
         self.pencil_height=height
-        self.height_label.configure(text=height)
         self.select_edit_tool(height)
 
     def select_edit_tool(self,value):
         self.edit_tool.set(value)
+        if self.parent.active_voxel is self:
+            self.parent.refresh_sketch_tool()
         self._hover_key=None
         self.schedule_draw()
         if value!='template':
-            self.template_label.configure(text='')
+            self.template_label.pack_forget()
         active='pencil' if value in ('1','0.75','0.5','0.25') else value
         for key,button in self.tool_buttons.items():
             button.set_active(key==active)
@@ -502,13 +552,19 @@ class VoxelWindow(ttk.Frame):
     def hit_at(self,x,y):
         if self._dragging or self._render_camera is None:
             return None
-        camera,right,down,view,focal,cw,ch,shown_layer,px,py=self._render_camera
+        camera,right,down,view,focal,cw,ch,shown_layer,px,py,ortho_scale=self._render_camera
         if shown_layer!=self.layer.get():
             return None
         origin=tuple(camera[i]+self.size[i]/2 for i in range(3))
-        dx=(x-cw/2-px)/focal
-        dy=(y-ch/2-py)/focal
-        direction=tuple(-view[i]+dx*right[i]+dy*down[i] for i in range(3))
+        scale = focal if ortho_scale is None else ortho_scale
+        dx=(x-cw/2-px)/scale
+        dy=(y-ch/2-py)/scale
+        offset=tuple(dx*right[i]+dy*down[i] for i in range(3))
+        if ortho_scale is None:
+            direction=tuple(-view[i]+offset[i] for i in range(3))
+        else:
+            origin=tuple(origin[i]+offset[i] for i in range(3))
+            direction=tuple(-component for component in view)
         vox=self.voxels if shown_layer=='Все' else self.voxels.layer(int(shown_layer))
         return pick_voxel(vox,origin,direction,self.size)
 
@@ -519,29 +575,51 @@ class VoxelWindow(ttk.Frame):
         return None
 
     def copy_voxel(self):
-        hit=self.keyboard_hit()
-        cell=hit[0] if hit else self.selected_cell
-        if cell not in self.voxels:
+        cells = self.selection
+        if not cells:
+            hit = self.keyboard_hit()
+            cells = (hit[0],) if hit else ()
+        selected = select_voxels(self.voxels, cells)
+        if not selected:
             self.status.set('Выберите воксель или наведите на него курсор')
-            return
-        self.voxel_clipboard=(self.voxels[cell],self.voxels.heights.get(cell,4))
-        self.status.set('Воксель скопирован: '+str(self.voxel_clipboard[1]/4))
+            return False
+        self.parent.voxel_clipboard = normalize_model(selected)
+        self.status.set(f'Скопировано вокселей: {len(selected)}')
+        return True
+
+    def cut_voxels(self):
+        if self.selection and self.copy_voxel():
+            self.delete_voxels()
+
+    def delete_voxels(self):
+        if self.selection:
+            remaining = select_voxels(self.voxels, self.voxels.keys() - self.selection)
+            self.commit_edit(normalize_with_shift(remaining))
 
     def paste_voxel(self):
-        if self.voxel_clipboard is None:
-            self.status.set('Сначала скопируйте воксель (Ctrl+C)')
+        clipboard = self.parent.voxel_clipboard
+        if clipboard is None:
+            self.status.set('Сначала скопируйте или вырежьте воксели')
             return
-        hit=self.keyboard_hit()
-        if not hit:
-            self.status.set('Наведите курсор на грань для вставки')
-            return
-        color,q=self.voxel_clipboard
-        self.apply_at(hit,str(q/4),color)
+        cell, normal = self.keyboard_hit() or ((self.size[0]-1 if self.voxels else -1, 0, 0), (1, 0, 0))
+        try:
+            self.commit_edit(paste_voxels(self.voxels, cell, normal, *clipboard))
+        except ValueError as exc:
+            self.status.set(str(exc))
 
     def edit_3d(self,e):
         self.pointer=(e.x,e.y)
         hit=self.hit_at(e.x,e.y)
         if not hit:
+            tool = self.edit_tool.get()
+            if not self.voxels and tool in ('1', '0.75', '0.5', '0.25'):
+                voxels = VoxelMap()
+                cell = (0, 0, 0)
+                voxels[cell] = self.edit_color
+                if tool != '1':
+                    voxels.heights[cell] = int(float(tool) * 4)
+                self.stroke_seen.add(self.world_offset)
+                self.commit_edit(((1, 1, 1), voxels, cell))
             return
         if self.edit_tool.get()=='select':
             cell=hit[0]
@@ -642,7 +720,6 @@ class VoxelWindow(ttk.Frame):
 
     def set_color(self,color):
         self.edit_color=color
-        self.color_button.configure(bg=color)
 
     def palette_select(self,color):
         if color[3]!=255:
@@ -690,23 +767,53 @@ class VoxelWindow(ttk.Frame):
         self.grid_plane.set(plane.upper())
         if color:
             self.grid_color=color
+            self.grid_swatch.configure(background=color)
         self.grid_enabled.set(True)
         self.schedule_draw()
 
-    def draw_grid(self,painter,project,offset,view,camera):
+    def draw_grid(self, painter, project, view, camera):
         axes={'XY':(0,1,2),'XZ':(0,2,1),'YZ':(1,2,0)}
-        a,b,c=axes[self.grid_plane.get()]
+        a,b,_=axes[self.grid_plane.get()]
         step=self.grid_step.get()
         extent=[max(step,math.ceil(n/step)*step) for n in self.size]
+        margin = max(12 * step, 4 * max(extent))
+        margin = (margin // step) * step
+        # Clip at the near plane before perspective projection.
+        near = max(0.1, self.camera_distance * 0.25)
         for axis,other in ((a,b),(b,a)):
-            for k in range(0,extent[axis]+1,step):
+            low, high = -margin, extent[axis] + margin
+            outer_step = max(1, margin // (24 * step)) * step
+            lines = (*range(low, -4 * step, outer_step),
+                     *range(-4 * step, extent[axis] + 4 * step + 1, step),
+                     *range(extent[axis] + 4 * step + outer_step, high + 1, outer_step))
+            for k in lines:
                 p=[0,0,0]
                 q=[0,0,0]
                 p[axis]=q[axis]=k
-                q[other]=extent[other]
-                pts=[tuple(v[i]-self.size[i]/2 for i in range(3)) for v in (p,q)]
-                if all(sum((v[i]-camera[i])*view[i] for i in range(3)) < -0.01 for v in pts):
-                    painter.line([project(v) for v in pts],fill=self.grid_color,width=1)
+                p[other], q[other] = -margin, extent[other] + margin
+                points = [tuple(v[i] - self.size[i] / 2 for i in range(3)) for v in (p,q)]
+                if self._axis_view is not None:
+                    painter.line([project(point) for point in points], fill=self.grid_color, width=1)
+                    continue
+                depths = [sum((camera[i] - point[i]) * view[i] for i in range(3)) for point in points]
+                if max(depths) < near:
+                    continue
+                for index, depth in enumerate(depths):
+                    if depth < near:
+                        amount = (near - depth) / (depths[1 - index] - depth)
+                        start, end = points[index], points[1 - index]
+                        points[index] = tuple(x + (y - x) * amount for x,y in zip(start,end))
+                painter.line([project(point) for point in points], fill=self.grid_color, width=1)
+
+    def draw_axes(self, height, right, down):
+        self.canvas.delete('axes')
+        x, y, length = 53, height - 49, 31
+        for axis, (label, color) in enumerate((('X', '#ff545e'), ('Y', '#79da63'), ('Z', '#62a9ff'))):
+            dx, dy = right[axis] * length, down[axis] * length
+            self.canvas.create_line(x, y, x + dx, y + dy, fill=color, arrow='last',
+                                    arrowshape=(6, 7, 2), width=2, tags='axes')
+            self.canvas.create_text(x + dx * 1.35, y + dy * 1.35, text=label, fill=color,
+                                    font=('Segoe UI Semibold', 10), tags='axes')
 
     def right_press(self,e):
         self._right_origin=(e.x,e.y)
@@ -775,7 +882,7 @@ class VoxelWindow(ttk.Frame):
         dialog.grab_set()
         groups.focus_set()
 
-    def show_templates(self):
+    def show_templates(self, anchor=None):
         menu=tk.Menu(self,tearoff=False)
         for group,templates in sorted(self.library['templates'].items()):
             submenu=tk.Menu(menu,tearoff=False)
@@ -784,7 +891,11 @@ class VoxelWindow(ttk.Frame):
             menu.add_cascade(label=group,menu=submenu)
         if not self.library['templates']:
             menu.add_command(label='Нет шаблонов',state='disabled')
-        menu.tk_popup(self.template_button.winfo_rootx()+self.template_button.winfo_width(),self.template_button.winfo_rooty())
+        if anchor is None:
+            menu.tk_popup(self.template_button.winfo_rootx()+self.template_button.winfo_width(),
+                          self.template_button.winfo_rooty())
+        else:
+            menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty()+anchor.winfo_height())
 
     def choose_template(self,template,name):
         try:
@@ -796,6 +907,7 @@ class VoxelWindow(ttk.Frame):
         self._ghost_cache=None
         self.select_edit_tool('template')
         self.template_label.configure(text=name)
+        self.template_label.pack()
 
     def start_drag(self,e):
         self.last=(e.x,e.y)
@@ -803,8 +915,11 @@ class VoxelWindow(ttk.Frame):
 
     def drag(self,e):
         x,y=self.last
-        self.angle+=(e.x-x)*0.012
-        self.elevation=max(0.08,min(1.5,self.elevation+(e.y-y)*0.012))
+        self._axis_view = None
+        sensitivity = 0.012 * 0.8
+        self.angle+=(e.x-x)*sensitivity
+        limit = math.pi / 2 - 0.01
+        self.elevation=max(-limit,min(limit,self.elevation+(e.y-y)*sensitivity))
         self.last=(e.x,e.y)
         self.schedule_draw()
 
@@ -816,6 +931,9 @@ class VoxelWindow(ttk.Frame):
         self.zoom=max(0.15,min(8,self.zoom*factor))
         self.limit_camera()
         self.schedule_draw()
+
+    def set_zoom(self, slider_value):
+        self.scale(math.exp(float(slider_value)) / self.zoom)
 
     def schedule_draw(self):
         # Coalesce bursts of mouse and resize events; render latest camera only.
@@ -881,33 +999,46 @@ class VoxelWindow(ttk.Frame):
         s,t=math.sin(self.elevation),math.cos(self.elevation)
         vx,vy,vz=b*t,a*t,s
         distance=self.camera_distance
-        focal=min(cw,ch)*1.05*self.zoom
+        focal=min(cw,ch)*1.18*self.zoom
         center_offset=tuple(self.target[i]-self.size[i]/2 for i in range(3))
         camera=tuple(center_offset[i]+(vx,vy,vz)[i]*distance for i in range(3))
-        self._render_camera=(camera,(a,-b,0),(s*b,s*a,-t),(vx,vy,vz),focal,cw,ch,self.layer.get(),self.pan_x,self.pan_y)
+        right, down, view = (a,-b,0), (s*b,s*a,-t), (vx,vy,vz)
+        ortho_scale = focal/distance if self._axis_view is not None else None
+        self._render_camera=(camera,right,down,view,focal,cw,ch,self.layer.get(),self.pan_x,self.pan_y,ortho_scale)
         quality=0.65 if self._dragging else 1.0
         iw,ih=max(1,int(cw*quality)),max(1,int(ch*quality))
-        scene_key=(id(faces),cw,ch,self.angle,self.elevation,self.zoom,self.target,self.camera_distance,self.pan_x,self.pan_y,quality,self.grid_enabled.get(),self.grid_step.get(),self.grid_plane.get(),self.grid_color)
+        scene_key=(id(faces),cw,ch,self.angle,self.elevation,self.zoom,self.target,self.camera_distance,self.pan_x,self.pan_y,quality,self.grid_enabled.get(),self.grid_step.get(),self.grid_plane.get(),self.grid_color,ortho_scale)
         cached=self._scene_cache is not None and self._scene_cache[0]==scene_key
-        image=self._scene_cache[1].copy() if cached else Image.new('RGB',(iw,ih),'#181c25')
+        image=(self._scene_cache[1].copy() if cached else
+               ImageOps.colorize(Image.linear_gradient('L'), '#1c1f28', '#171a23').resize((iw, ih)))
         painter=ImageDraw.Draw(image)
         projected={}
         def project(p):
             if p not in projected:
                 x,y,z=(p[i]-center_offset[i] for i in range(3))
                 depth=x*vx+y*vy+z*vz
-                k=focal/max(0.01,distance-depth)
+                k=ortho_scale if ortho_scale is not None else focal/max(0.01,distance-depth)
                 projected[p]=((cw/2+self.pan_x+k*(a*x-b*y))*quality,
                               (ch/2+self.pan_y+k*(s*(b*x+a*y)-t*z))*quality)
             return projected[p]
+        def toward_camera(axis, center):
+            return view[axis] if ortho_scale is not None else camera[axis]-center[axis]
+
+        def in_front(points):
+            return ortho_scale is not None or all(
+                sum((p[i]-camera[i])*view[i] for i in range(3)) < -0.01 for p in points)
+
         if not cached:
             if self.grid_enabled.get():
-                self.draw_grid(painter,project,center_offset,(vx,vy,vz),camera)
+                background = image.copy()
+                self.draw_grid(painter, project, (vx,vy,vz), camera)
+                fade = Image.linear_gradient('L').point(
+                    lambda value: max(0, 205 - value * 2)).resize((iw, ih))
+                image = Image.composite(background, image, fade)
+                painter = ImageDraw.Draw(image)
             visible=[]
             for axis,sign,pts,center,fill in faces:
-                if sign*(camera[axis]-center[axis])<=0:
-                    continue
-                if any(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))>=-0.01 for p in pts):
+                if sign*toward_camera(axis, center)<=1e-8 or not in_front(pts):
                     continue
                 depth=center[0]*vx+center[1]*vy+center[2]*vz
                 visible.append((depth,pts,fill))
@@ -946,9 +1077,7 @@ class VoxelWindow(ttk.Frame):
                 for n,pts,color in ghost_faces:
                     points=tuple(tuple(p[i]-self.size[i]/2 for i in range(3)) for p in pts)
                     center=tuple(sum(p[i] for p in points)/4 for i in range(3))
-                    if sum(n[i]*(camera[i]-center[i]) for i in range(3))<=0:
-                        continue
-                    if any(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))>=-0.01 for p in points):
+                    if sum(n[i]*toward_camera(i, center) for i in range(3))<=1e-8 or not in_front(points):
                         continue
                     shade=0.98 if n[2] else 0.78 if n[0] else 0.60
                     fill=tuple(int(int(color[i:i+2],16)*shade) for i in (1,3,5)) if valid else (225,72,72)
@@ -962,7 +1091,7 @@ class VoxelWindow(ttk.Frame):
                 height=self.voxels.heights.get(cell,4)/4
                 vertices=[(x+i-w/2,y+j-d/2,z+k*height-h/2)
                           for i in (0,1) for j in (0,1) for k in (0,1)]
-                if all(sum((p[i]-camera[i])*(vx,vy,vz)[i] for i in range(3))< -0.01 for p in vertices):
+                if in_front(vertices):
                     overlay=image.copy()
                     brush=ImageDraw.Draw(overlay)
                     for i in range(8):
@@ -985,4 +1114,12 @@ class VoxelWindow(ttk.Frame):
             self._image_item=self.canvas.create_image(0,0,anchor='nw',image=self._image)
         else:
             self.canvas.itemconfigure(self._image_item,image=self._image)
-        self.status.set(f'{w} × {d} × {h} | Вокселей: {self._voxel_count} | Граней после объединения: {len(faces)} | Выбрано: {len(self.selection)} | ЛКМ: инструмент | СКМ: перемещение | ПКМ: вращение | Колесо: масштаб'+hint)
+        self.draw_axes(ch, right, down)
+        self.view_gizmo.draw(right, down, view)
+        self.undo_button.state(['!disabled' if self.undo_stack else 'disabled'])
+        self.redo_button.state(['!disabled' if self.redo_stack else 'disabled'])
+        self.zoom_slider.set(math.log(self.zoom))
+        self.zoom_percent.set(f'{self.zoom:.0%}')
+        self.status.set(f'{w} × {d} × {h}   │   Вокселей: {self._voxel_count}   │   '
+                        f'Выделено: {len(self.selection)}   │   ЛКМ: инструмент   │   '
+                        'СКМ: перемещение   │   ПКМ: вращение   │   Колесо: масштаб' + hint)
