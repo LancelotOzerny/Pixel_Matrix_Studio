@@ -256,6 +256,8 @@ class VoxelWindow(ttk.Frame):
         drag_source = None
         drag_start = None
         drag_target = None
+        rename_entry = None
+        rename_node = None
         def redraw(event=None):
             tree.delete('all')
             visible_rows.clear()
@@ -297,9 +299,67 @@ class VoxelWindow(ttk.Frame):
                            else self.object_is_visible(child_index))
                 own_visible = (self.group_visibility[group_index] if is_group
                                else self.scene_objects[child_index].get('visible', True))
-                tree.create_text(icon_x + 16, cy, text=name, anchor='w',
-                                 fill=TEXT if visible else '#777d8a', font=('Segoe UI', 10))
+                node = ('group', group_index) if is_group else ('object', child_index)
+                if rename_entry is not None and rename_node == node:
+                    tree.create_window(icon_x + 16, cy, window=rename_entry, anchor='w',
+                                       width=max(25, width - icon_x - 49), height=24)
+                else:
+                    tree.create_text(icon_x + 16, cy, text=name, anchor='w',
+                                     fill=TEXT if visible else '#777d8a', font=('Segoe UI', 10))
                 tree.create_image(width - 15, cy, image=eye_icon if own_visible else eye_off_icon)
+
+        def finish_rename(commit):
+            nonlocal rename_entry, rename_node
+            if rename_entry is None:
+                return 'break'
+            entry, node = rename_entry, rename_node
+            name = entry.get().strip()
+            rename_entry = rename_node = None
+            entry.destroy()
+            if commit and name:
+                kind, index = node
+                if kind == 'group':
+                    self.group_names[index] = name
+                else:
+                    self.scene_objects[index]['name'] = name
+                self.dirty = True
+                self.parent.voxel_title(self)
+            redraw()
+            tree.focus_set()
+            return 'break'
+
+        def start_rename(event=None):
+            nonlocal rename_entry, rename_node
+            if rename_entry is not None:
+                return 'break'
+            node = self.hierarchy_selection()
+            if node is None:
+                return 'break'
+            kind, index = node
+            group = index if kind == 'group' else self.scene_objects[index]['group']
+            parent = self.group_parents[group] if kind == 'group' else group
+            while parent is not None:
+                expanded.add(parent)
+                parent = self.group_parents[parent]
+            redraw()
+            row = next((i for i, (g, c, _, _) in enumerate(visible_rows)
+                        if (('group', g) if c is None else ('object', c)) == node), None)
+            if row is None:
+                return 'break'
+            y = row * row_height
+            if y < tree.canvasy(0) or y + row_height > tree.canvasy(tree.winfo_height()):
+                tree.yview_moveto(y / max(1, len(visible_rows) * row_height))
+            rename_node = node
+            rename_entry = ttk.Entry(tree)
+            name = self.group_names[index] if kind == 'group' else self.scene_objects[index]['name']
+            rename_entry.insert(0, name)
+            rename_entry.bind('<Return>', lambda e: finish_rename(True))
+            rename_entry.bind('<Escape>', lambda e: finish_rename(False))
+            rename_entry.bind('<FocusOut>', lambda e: finish_rename(True))
+            redraw()
+            rename_entry.focus_set()
+            rename_entry.selection_range(0, 'end')
+            return 'break'
 
         def select_row(event):
             nonlocal drag_source, drag_start, drag_target
@@ -376,6 +436,7 @@ class VoxelWindow(ttk.Frame):
             menu.add_command(label='Создать группу', command=lambda: self.create_scene_group(group))
             menu.add_separator()
             state = 'normal' if self.hierarchy_selection() is not None else 'disabled'
+            menu.add_command(label='Переименовать', accelerator='F2', command=start_rename, state=state)
             menu.add_command(label='Дублировать', accelerator='Ctrl+D', command=self.duplicate_scene_node, state=state)
             menu.add_command(label='Удалить', accelerator='Delete', command=self.delete_scene_node, state=state)
             menu.add_separator()
@@ -397,6 +458,7 @@ class VoxelWindow(ttk.Frame):
         tree.bind('<Button-4>', lambda e: tree.yview_scroll(-1, 'units'))
         tree.bind('<Button-5>', lambda e: tree.yview_scroll(1, 'units'))
         self.redraw_hierarchy = redraw
+        self.rename_scene_node = start_rename
         self.hierarchy_tree = tree
         return panel
 
@@ -546,12 +608,9 @@ class VoxelWindow(ttk.Frame):
             group = (selection[1] if selection and selection[0] == 'group' else
                      self.scene_objects[selection[1]]['group'] if selection else
                      self.add_scene_group('Окружение'))
-        right = max((obj['offset'][0] + obj['size'][0] for obj in self.scene_objects), default=-1)
-        left = min((obj['offset'][0] for obj in objects), default=0)
         for obj in objects:
-            x, y, z = obj['offset']
             obj.update(group=mapping[obj['group']] if snapshot['kind'] == 'group' else group,
-                       offset=(x + right + 1 - left, y, z), undo=[], redo=[])
+                       undo=[], redo=[])
             if snapshot['kind'] == 'object':
                 obj['name'] += ' — копия'
             self.scene_objects.append(obj)
@@ -848,6 +907,8 @@ class VoxelWindow(ttk.Frame):
         key=e.keysym.lower()
         if sys.platform=='win32' and 65<=e.keycode<=90:
             key=chr(e.keycode).lower()
+        if key == 'f2':
+            return self.rename_scene_node()
         if key == 'tab':
             return self.toggle_scene_mode()
         if not self.is_edit_mode() or e.widget is self.hierarchy_tree:
@@ -1496,23 +1557,22 @@ class VoxelWindow(ttk.Frame):
         axes={'XY':(0,1,2),'XZ':(0,2,1),'YZ':(1,2,0)}
         a,b,_=axes[self.grid_plane.get()]
         step=self.grid_step.get()
-        extent=[max(step,math.ceil(n/step)*step) for n in self.size]
-        margin = max(12 * step, 4 * max(extent))
-        margin = (margin // step) * step
+        # Anchor the grid to world coordinates, not to the active object's bounds.
+        world_target = tuple(self.target[i] + self.world_offset[i] for i in range(3))
+        radius = max(24 * step, self.camera_distance / self.zoom * 5)
+        grid_step = step * max(1, math.ceil(radius / (150 * step)))
+        low = [math.floor((world_target[i] - radius) / grid_step) * grid_step for i in range(3)]
+        high = [math.ceil((world_target[i] + radius) / grid_step) * grid_step for i in range(3)]
         # Clip at the near plane before perspective projection.
         near = max(0.1, self.camera_distance * 0.25)
         for axis,other in ((a,b),(b,a)):
-            low, high = -margin, extent[axis] + margin
-            outer_step = max(1, margin // (24 * step)) * step
-            lines = (*range(low, -4 * step, outer_step),
-                     *range(-4 * step, extent[axis] + 4 * step + 1, step),
-                     *range(extent[axis] + 4 * step + outer_step, high + 1, outer_step))
-            for k in lines:
+            for k in range(low[axis], high[axis] + 1, grid_step):
                 p=[0,0,0]
                 q=[0,0,0]
                 p[axis]=q[axis]=k
-                p[other], q[other] = -margin, extent[other] + margin
-                points = [tuple(v[i] - self.size[i] / 2 for i in range(3)) for v in (p,q)]
+                p[other], q[other] = low[other], high[other]
+                points = [tuple(v[i] - self.world_offset[i] - self.size[i] / 2
+                                for i in range(3)) for v in (p,q)]
                 if self._axis_view is not None:
                     painter.line([project(point) for point in points], fill=self.grid_color, width=1)
                     continue
