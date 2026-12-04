@@ -1412,7 +1412,7 @@ class PixelStudioApp(tk.Tk):
             self._tab_changed()
 
     def history_action(self, action):
-        voxel = self.active_voxel()
+        voxel = self.active_voxel
         if voxel is not None:
             voxel.history(action == 'redo')
             return
