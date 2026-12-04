@@ -13,6 +13,7 @@ from .voxel_edit import (pick_voxel, apply_model_tool, normalize_model, normaliz
                          placement_valid, select_voxels, paste_voxels)
 from .view_gizmo import ViewGizmo
 from .parser import save_json
+from .sketch import SKETCH_KEY
 from .history import record, step
 from .project_format import project_type, versioned
 from .theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
@@ -169,6 +170,7 @@ class VoxelWindow(ttk.Frame):
 
         self.stroke_seen=set()
         self.stroke_active=False
+        self._stroke_recorded=False
         self.world_offset=(0,0,0)
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
@@ -1060,6 +1062,7 @@ class VoxelWindow(ttk.Frame):
                      model=model_data(obj['size'], obj['voxels']))
                 for obj in self.scene_objects
             ]
+            data.pop(SKETCH_KEY, None)
             self.parent.add_sketch_data(str(self), data)
             save_json(data, path)
         except (OSError,ValueError) as e:
@@ -1134,6 +1137,7 @@ class VoxelWindow(ttk.Frame):
             self.begin_selection(e)
         else:
             self.stroke_seen.clear()
+            self._stroke_recorded=False
             self.stroke_active=tool in ('1','0.75','0.5','0.25','erase','paint')
             self.edit_3d(e)
 
@@ -1168,6 +1172,7 @@ class VoxelWindow(ttk.Frame):
             self.area_start=self.area_end=None
             self.schedule_draw()
         self.stroke_active=False
+        self._stroke_recorded=False
         self.stroke_seen.clear()
         if self._panning or self.edit_tool.get()=='orbit':
             self._panning=False
@@ -1456,7 +1461,9 @@ class VoxelWindow(ttk.Frame):
         if not result[1]:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
-        record(self.undo_stack, self.redo_stack, (self.size,self.voxels,self.world_offset))
+        if not self.stroke_active or not self._stroke_recorded:
+            record(self.undo_stack, self.redo_stack, (self.size,self.voxels,self.world_offset))
+            self._stroke_recorded = self.stroke_active
         self.size,self.voxels,shift=result
         self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
