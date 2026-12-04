@@ -1,5 +1,6 @@
 ﻿"""Pixel operations and bounded history, independent of Tk."""
 from dataclasses import replace
+from .history import DEFAULT_LIMIT, record, step
 
 from PIL import Image, ImageDraw
 
@@ -52,7 +53,7 @@ def shape_points(tool, start, end):
 
 
 class Editor:
-    LIMIT = 50
+    LIMIT = DEFAULT_LIMIT
 
     def __init__(self, document):
         self.document = document
@@ -73,9 +74,7 @@ class Editor:
 
     def commit(self):
         if self._before is not None and self.document != self._before:
-            self.undo_stack.append(self._before)
-            del self.undo_stack[:-self.LIMIT]
-            self.redo_stack.clear()
+            record(self.undo_stack, self.redo_stack, self._before, self.LIMIT)
         self._before = None
 
     def _symbol(self, palette, color):
@@ -294,12 +293,8 @@ class Editor:
 
     def undo(self):
         self.finish_selection(cancel=True)
-        if self.undo_stack:
-            self.redo_stack.append(self.document)
-            self.document = self.undo_stack.pop()
+        _, self.document = step(self.undo_stack, self.redo_stack, self.document)
 
     def redo(self):
         self.finish_selection(cancel=True)
-        if self.redo_stack:
-            self.undo_stack.append(self.document)
-            self.document = self.redo_stack.pop()
+        _, self.document = step(self.undo_stack, self.redo_stack, self.document, forward=True)
