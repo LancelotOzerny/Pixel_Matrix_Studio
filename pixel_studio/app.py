@@ -15,6 +15,7 @@ from .file_drop import FileDropTarget
 from .model import PixelDocument
 from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
+from .project_format import project_type
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
 from .settings_schema import FieldType, all_fields, categories
@@ -1237,7 +1238,7 @@ class PixelStudioApp(tk.Tk):
         try:
             path = Path(path).resolve()
             raw=json.loads(path.read_text(encoding='utf-8-sig'))
-            if isinstance(raw,dict) and (raw.get('mode')=='voxel' or ('layers' in raw and isinstance(raw.get('size'),list) and len(raw['size'])==3)):
+            if project_type(raw) == '3D':
                 self.open_voxel_mode(path, raw)
                 return
             for tab_id, (opened_document, _) in self.tabs.items():
@@ -1411,6 +1412,10 @@ class PixelStudioApp(tk.Tk):
             self._tab_changed()
 
     def history_action(self, action):
+        voxel = self.active_voxel()
+        if voxel is not None:
+            voxel.history(action == 'redo')
+            return
         viewport = self.viewport
         if viewport.editor is not None:
             getattr(viewport.editor, action)()
