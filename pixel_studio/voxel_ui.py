@@ -13,6 +13,8 @@ from .voxel_edit import (pick_voxel, apply_model_tool, normalize_model, normaliz
                          placement_valid, select_voxels, paste_voxels)
 from .view_gizmo import ViewGizmo
 from .parser import save_json
+from .history import record, step
+from .project_format import project_type, versioned
 from .theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
 from .palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
@@ -964,9 +966,12 @@ class VoxelWindow(ttk.Frame):
         self.parent._add_recent_file(Path(path))
 
     def set_text(self,raw):
-        size,vox=parse_voxels(raw)
-        self.size,self.voxels=normalize_model(vox)
         data = raw if isinstance(raw, dict) else json.loads(raw)
+        if project_type(data) != '3D':
+            raise ValueError('Expected 3D project')
+        size,vox=parse_voxels(data)
+        self.size,self.voxels=normalize_model(vox)
+        self._project_metadata = deepcopy(data)
         names = data.get('group_names', ['Окружение', 'Персонажи'])
         if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
             raise ValueError('Некорректные группы')
@@ -1044,7 +1049,8 @@ class VoxelWindow(ttk.Frame):
             path=Path(destination)
         try:
             self.store_scene_object()
-            data = model_data(self.size, self.voxels)
+            data = {**getattr(self, '_project_metadata', {}), **model_data(self.size, self.voxels)}
+            data = versioned(data, '3D')
             data['group_names'] = self.group_names.copy()
             data['group_parents'] = self.group_parents.copy()
             data['group_visibility'] = self.group_visibility.copy()
@@ -1450,10 +1456,7 @@ class VoxelWindow(ttk.Frame):
         if not result[1]:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
-        self.undo_stack.append((self.size,self.voxels,self.world_offset))
-        if len(self.undo_stack)>50:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
+        record(self.undo_stack, self.redo_stack, (self.size,self.voxels,self.world_offset))
         self.size,self.voxels,shift=result
         self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
@@ -1468,12 +1471,12 @@ class VoxelWindow(ttk.Frame):
     def history(self,redo=False):
         if self.selected_group is not None or not self.object_is_visible(self.active_object):
             return
-        source,target=(self.redo_stack,self.undo_stack) if redo else (self.undo_stack,self.redo_stack)
-        if not source:
+        changed, snapshot = step(self.undo_stack, self.redo_stack,
+                                 (self.size,self.voxels,self.world_offset), forward=redo)
+        if not changed:
             return
-        target.append((self.size,self.voxels,self.world_offset))
         old_offset=self.world_offset
-        self.size,self.voxels,self.world_offset=source.pop()
+        self.size,self.voxels,self.world_offset=snapshot
         self.target=tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
         self.selection.clear()
         self.selected_cell=None
