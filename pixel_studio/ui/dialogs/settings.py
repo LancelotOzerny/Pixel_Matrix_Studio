@@ -1,0 +1,327 @@
+import tkinter as tk
+import json
+import random
+from dataclasses import replace
+from pixel_studio.editor import Editor, BLACK, SHAPE_TOOLS, TRANSPARENT
+from pixel_studio.localization import localization, tr
+from pixel_studio.palette import PalettePanel, Tooltip, color_hex
+from pixel_studio.tool_panel import FloatingToolPanel, ToolIconButton
+from pathlib import Path
+import sys
+from tkinter import colorchooser, filedialog, messagebox, ttk
+
+from pixel_studio.exporter import save_png
+from pixel_studio.file_drop import FileDropTarget
+from pixel_studio.model import PixelDocument
+from pixel_studio.notebook import ClosableNotebook
+from pixel_studio.parser import PixelFormatError, load_document, save_document
+from pixel_studio.project_format import project_type
+from pixel_studio.library import ResourceLibrary
+from pixel_studio.history_panel import HistoryPanel
+from pixel_studio.shortcuts import canonical, event_binding, event_key, accepts_editor_shortcuts
+from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
+from pixel_studio.settings_form import SettingsFormRenderer
+from pixel_studio.settings_schema import FieldType, all_fields, categories
+from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
+from pixel_studio.viewport import PixelViewport
+from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
+
+
+class SettingsMixin:
+    def change_language(self, code: str) -> None:
+        selected = localization.set_language(code)
+        self.settings = replace(self.settings, language=selected)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            pass
+        self.title(tr('app.title'))
+        self.header.destroy()
+        self._make_menu()
+        for tool in self.tool_titles:
+            self.tool_titles[tool] = tr(f'tools.{tool}')
+        self._update_tooltips()
+        self.palette_title.configure(text=tr('palette.title'))
+        for panel in self.sketch_panels.values():
+            panel.refresh_text()
+        for _, viewport in self.tabs.values():
+            viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
+        self.empty_viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self._close_settings()
+            self.show_settings()
+        self._tab_changed()
+
+    def _make_settings_ui(self) -> None:
+        self.settings_window: tk.Toplevel | None = None
+        self.setting_values: dict[str, tk.Variable] = {}
+        self._settings_form_renderer: SettingsFormRenderer | None = None
+        self._settings_category_content: ttk.Frame | None = None
+        self._settings_content_canvas: tk.Canvas | None = None
+        self._settings_category_buttons: dict[str, ttk.Button] = {}
+        self._settings_hotkeys: dict[str, tk.StringVar] = {}
+
+    def _update_tooltips(self) -> None:
+        for tool, tooltip in self.tool_tooltips.items():
+            hotkey = self.settings.hotkeys.get(tool, '')
+            tooltip.text = f'{self.tool_titles[tool]} ({hotkey})' if hotkey else self.tool_titles[tool]
+
+    def _setting_value(self, field, index: int):
+        value = self.settings.get(field.section_code, field.group_code, field.key)
+        return value[index] if field.field_type is FieldType.SIZE else value
+
+    def _create_setting_variables(self, window: tk.Toplevel) -> None:
+        self.setting_values = {}
+        for field in all_fields():
+            for index, key in enumerate(field.keys):
+                if key in self.setting_values:
+                    continue
+                value = self._setting_value(field, index)
+                variable_type = tk.BooleanVar if field.field_type is FieldType.BOOLEAN else tk.StringVar
+                self.setting_values[key] = variable_type(master=window, value=value)
+        self._settings_hotkeys = {
+            action: self.setting_values[f'hotkeys.{action}']
+            for action in DEFAULT_HOTKEYS
+        }
+        # Compatibility alias for callers that need the checkbox variable directly.
+        self._settings_checkerboard = self.setting_values['checkerboard_background']
+        self._settings_form_renderer = SettingsFormRenderer(self.setting_values, self._choose_color)
+
+    def _choose_color(self, key: str) -> None:
+        current = self.setting_values[key].get().strip()
+        try:
+            self.winfo_rgb(current)
+        except tk.TclError:
+            current = getattr(self.settings, key)
+        _, color = colorchooser.askcolor(color=current, parent=self.settings_window or self, title=tr('dialogs.choose_color'))
+        if color:
+            self.setting_values[key].set(color)
+
+    def show_settings(self, category: str = 'appearance') -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self._show_settings_category(category)
+            self.settings_window.deiconify()
+            self.settings_window.lift()
+            self.settings_window.focus_force()
+            return
+
+        window = tk.Toplevel(self)
+        self.settings_window = window
+        window.title(tr('settings.title'))
+        window.geometry('780x500')
+        window.minsize(620, 380)
+        window.transient(self)
+        window.protocol('WM_DELETE_WINDOW', self._close_settings)
+        self._create_setting_variables(window)
+
+        main = ttk.Frame(window)
+        main.pack(fill='both', expand=True)
+        navigation = ttk.Frame(main, style='Panel.TFrame', width=190)
+        navigation.pack(side='left', fill='y')
+        navigation.pack_propagate(False)
+        ttk.Label(navigation, text=tr('settings.categories'), background=PANEL, foreground=ACCENT_HOVER,
+                  font=('Segoe UI Semibold', 11)).pack(anchor='w', padx=14, pady=(16, 8))
+        category_scroll = ttk.Scrollbar(navigation, orient='vertical')
+        category_scroll.pack(side='right', fill='y', pady=(0, 12))
+        category_canvas = tk.Canvas(navigation, bg=PANEL, highlightthickness=0,
+                                    yscrollcommand=category_scroll.set)
+        category_canvas.pack(fill='both', expand=True, padx=(6, 0), pady=(0, 12))
+        category_scroll.configure(command=category_canvas.yview)
+        category_list = tk.Frame(category_canvas, bg=PANEL)
+        category_list_item = category_canvas.create_window((0, 0), window=category_list, anchor='nw')
+        category_list.bind('<Configure>', lambda event: category_canvas.configure(scrollregion=category_canvas.bbox('all')))
+        category_canvas.bind('<Configure>', lambda event: category_canvas.itemconfigure(category_list_item, width=event.width))
+        category_canvas.bind('<MouseWheel>',
+                             lambda event: category_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units'))
+        self._settings_category_buttons = {}
+        for schema_category in categories():
+            button = ttk.Button(category_list, text=tr(schema_category.title_key), style='Toolbar.TButton',
+                                command=lambda key=schema_category.key: self._show_settings_category(key))
+            button.pack(fill='x', pady=3)
+            self._settings_category_buttons[schema_category.key] = button
+
+        ttk.Separator(main, orient='vertical').pack(side='left', fill='y')
+        right = ttk.Frame(main, padding=24)
+        right.pack(side='left', fill='both', expand=True)
+        content_scroll = ttk.Scrollbar(right, orient='vertical')
+        content_scroll.pack(side='right', fill='y')
+        content_canvas = tk.Canvas(right, bg=BG, highlightthickness=0,
+                                   yscrollcommand=content_scroll.set)
+        content_canvas.pack(fill='both', expand=True)
+        content_scroll.configure(command=content_canvas.yview)
+        settings_content = ttk.Frame(content_canvas)
+        content_item = content_canvas.create_window((0, 0), window=settings_content, anchor='nw')
+        settings_content.bind('<Configure>',
+                              lambda event: content_canvas.configure(scrollregion=content_canvas.bbox('all')))
+        content_canvas.bind('<Configure>', lambda event: content_canvas.itemconfigure(content_item, width=event.width))
+        self._settings_content_canvas = content_canvas
+        content_canvas.bind('<MouseWheel>', self._scroll_settings_content)
+        window.bind('<MouseWheel>', self._scroll_settings_content, add='+')
+        self._settings_category_content = settings_content
+        footer = ttk.Frame(right)
+        footer.pack(fill='x', pady=(16, 0))
+        ttk.Button(footer, text=tr('settings.cancel'), command=self._close_settings).pack(side='right')
+        ttk.Button(footer, text=tr('settings.save'), style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
+        self._show_settings_category(category)
+        window.update_idletasks()
+        self._center_settings_window()
+
+    def _center_settings_window(self) -> None:
+        window = self.settings_window
+        if window is None or not window.winfo_exists():
+            return
+        window.update_idletasks()
+        target_x = self.winfo_rootx() + (self.winfo_width() - window.winfo_width()) // 2
+        target_y = self.winfo_rooty() + (self.winfo_height() - window.winfo_height()) // 2
+        frame_x = window.winfo_rootx() - window.winfo_x()
+        frame_y = window.winfo_rooty() - window.winfo_y()
+        window.geometry(f'+{max(0, target_x - frame_x)}+{max(0, target_y - frame_y)}')
+
+    def _scroll_settings_content(self, event):
+        canvas = self._settings_content_canvas
+        if canvas is None:
+            return None
+        if canvas.winfo_rootx() <= event.x_root < canvas.winfo_rootx() + canvas.winfo_width() and \
+           canvas.winfo_rooty() <= event.y_root < canvas.winfo_rooty() + canvas.winfo_height():
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+            return 'break'
+        return None
+
+    def _show_settings_category(self, category: str) -> None:
+        if self._settings_category_content is None or self._settings_form_renderer is None:
+            return
+        for child in self._settings_category_content.winfo_children():
+            child.destroy()
+        if self._settings_content_canvas is not None:
+            self._settings_content_canvas.yview_moveto(0)
+        for name, button in self._settings_category_buttons.items():
+            button.configure(style='Accent.TButton' if name == category else 'Toolbar.TButton')
+        schema_category = next((item for item in categories() if item.key == category), None)
+        if schema_category is None:
+            return
+        content = self._settings_category_content
+        ttk.Label(content, text=tr(schema_category.title_key), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
+        if category == 'hotkeys':
+            ttk.Label(content, text=tr('settings.hotkeys_hint'), style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        for schema_group in schema_category.groups:
+            group = ttk.LabelFrame(content, text=tr(schema_group.title_key), padding=10)
+            group.pack(fill='x', pady=(0, 10))
+            for field in schema_group.fields:
+                self._settings_form_renderer.render(group, field)
+        return
+        if category == 'hotkeys':
+            self._show_hotkey_settings(self._settings_category_content)
+            return
+        if category != 'appearance':
+            return
+        content = self._settings_category_content
+        ttk.Label(content, text=tr('settings.appearance'), style='Section.TLabel').pack(anchor='w', pady=(0, 16))
+        image = ttk.LabelFrame(content, text=tr('settings.image'), padding=12)
+        image.pack(fill='x', pady=(0, 12))
+        self._make_color_setting(image, tr('settings.background'), 'background_color')
+        ttk.Checkbutton(image, text=tr('settings.checkerboard'),
+                        variable=self._settings_checkerboard).pack(anchor='w', pady=(10, 0))
+        grid = ttk.LabelFrame(content, text=tr('settings.grid'), padding=12)
+        grid.pack(fill='x')
+        size_row = ttk.Frame(grid)
+        size_row.pack(fill='x', pady=(0, 8))
+        ttk.Label(size_row, text=tr('settings.size')).pack(side='left', padx=(0, 12))
+        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
+                    textvariable=self.setting_values['grid_width']).pack(side='left')
+        ttk.Label(size_row, text=' × ').pack(side='left')
+        ttk.Spinbox(size_row, from_=1, to=2147483647, width=8,
+                    textvariable=self.setting_values['grid_height']).pack(side='left')
+        ttk.Label(size_row, text=tr('settings.pixels')).pack(side='left')
+        self._make_color_setting(grid, tr('settings.line_color'), 'grid_color')
+
+    def _show_hotkey_settings(self, content: ttk.Frame) -> None:
+        ttk.Label(content, text=tr('settings.hotkeys'), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
+        ttk.Label(content, text=tr('settings.hotkeys_hint'),
+                  style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        groups = [
+            (tr('settings.system'), [(tr('settings.export_png'), 'export_png')]),
+            (tr('settings.view'), [(tr('settings.toggle_checkerboard'), 'toggle_checkerboard'),
+                     (tr('settings.fit'), 'fit_image'), (tr('settings.center'), 'center_image'),
+                     (tr('settings.zoom_in'), 'zoom_in'), (tr('settings.zoom_out'), 'zoom_out')]),
+            (tr('settings.editor'), [(tr('tools.select'), 'select'), (tr('tools.pencil'), 'pencil'),
+                          (tr('tools.eraser'), 'eraser'), (tr('tools.fill'), 'fill'),
+                          (tr('tools.eyedropper'), 'eyedropper'), (tr('tools.pan'), 'pan')]),
+        ]
+        for group_name, bindings in groups:
+            group = ttk.LabelFrame(content, text=group_name, padding=10)
+            group.pack(fill='x', pady=(0, 10))
+            for label, action in bindings:
+                row = ttk.Frame(group)
+                row.pack(fill='x', pady=2)
+                ttk.Label(row, text=label).pack(side='left')
+                ttk.Entry(row, width=12, justify='center', textvariable=self._settings_hotkeys[action]).pack(side='right')
+
+    def _close_settings(self) -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.destroy()
+        self.settings_window = None
+        self._settings_category_content = None
+        self._settings_content_canvas = None
+
+    def _configured_values_from_form(self):
+        settings = self.settings
+        for field in all_fields():
+            raw_values = [self.setting_values[key].get() for key in field.keys]
+            if field.field_type is FieldType.SIZE:
+                value = [int(value) for value in raw_values]
+            elif field.field_type is FieldType.NUMBER:
+                value = int(raw_values[0])
+            else:
+                value = raw_values[0]
+            numeric_values = value if isinstance(value, list) else [value]
+            if field.field_type in (FieldType.NUMBER, FieldType.SIZE):
+                if field.minimum is not None and any(item < field.minimum for item in numeric_values):
+                    raise ValueError
+                if field.maximum is not None and any(item > field.maximum for item in numeric_values):
+                    raise ValueError
+            settings = settings.with_value(field.section_code, field.group_code, field.key, value)
+        return settings.values
+
+    def save_settings(self) -> None:
+        try:
+            settings = EditorSettings(
+                background_color=self.setting_values["background_color"].get().strip(),
+                grid_width=int(self.setting_values["grid_width"].get()),
+                grid_height=int(self.setting_values["grid_height"].get()),
+                grid_color=self.setting_values["grid_color"].get().strip(),
+                checkerboard_background=self.setting_values['checkerboard_background'].get(),
+                recent_files=self.settings.recent_files,
+                hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
+                language=self.settings.language,
+                values=self._configured_values_from_form(),
+            )
+        except ValueError:
+            messagebox.showerror(tr('dialogs.settings_invalid'), tr('messages.settings_invalid'),
+                                 parent=self.settings_window or self)
+            return
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror(tr('dialogs.settings_save_error'), str(exc), parent=self.settings_window or self)
+            return
+        self.settings = settings
+        self.checkerboard_enabled.set(settings.checkerboard_background)
+        self._update_tooltips()
+        for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
+            viewport.set_background(settings.background_color)
+            viewport.set_grid(settings.grid_width, settings.grid_height, settings.grid_color)
+            viewport.set_checkerboard(settings.checkerboard_background)
+        self._tab_changed()
+        self._close_settings()
+
+    def toggle_checkerboard(self) -> None:
+        enabled = self.checkerboard_enabled.get()
+        self.settings = replace(self.settings, checkerboard_background=enabled)
+        for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
+            viewport.set_checkerboard(enabled)
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            # The visual toggle still works if a local settings file cannot be written.
+            pass
+

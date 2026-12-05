@@ -1,0 +1,542 @@
+﻿import json
+import sys
+from dataclasses import replace
+import tkinter as tk
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PIL import Image
+
+from pixel_studio.app import PixelStudioApp
+from pixel_studio.editor import BLACK, TRANSPARENT
+from pixel_studio.settings import SettingsStore
+from pixel_studio.parser import load_document
+
+
+class EditorUITests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / 'source.json'
+        self.path.write_text(json.dumps(dict(width=4, height=3, palette={'r': '#FF0000'},
+                                            pixels=['rrrr'] * 3, custom={'a': 1})), encoding='utf-8')
+        with patch('pixel_studio.app.SettingsStore', return_value=SettingsStore(Path(self.directory.name) / 'settings.json')):
+            self.app = PixelStudioApp()
+        self.addCleanup(self.app.destroy)
+        self.errors = []
+        self.app.report_callback_exception = lambda *args: self.errors.append(args)
+        self.app.open_file(self.path)
+        self.app.update()
+        self.view = self.app.viewport
+        x0, y0 = self.view.canvas.coords(self.view._image_item)
+        self.assertAlmostEqual(x0 + self.app.document.width * self.view.zoom / 2,
+                               self.view.canvas.winfo_width() / 2)
+        self.assertAlmostEqual(y0 + self.app.document.height * self.view.zoom / 2,
+                               self.view.canvas.winfo_height() / 2)
+        self.view.canvas.focus_force()
+        self.app.update()
+
+    def event(self, x, y):
+        x0, y0 = self.view.canvas.coords(self.view._image_item)
+        return SimpleNamespace(x=int(x0 + (x + .5) * self.view.zoom),
+                               y=int(y0 + (y + .5) * self.view.zoom))
+
+    def drag(self, start, end):
+        self.view._press(self.event(*start))
+        self.view._motion(self.event(*end))
+        self.view._release(self.event(*end))
+        self.assertFalse(self.errors)
+
+    def key(self, sequence):
+        # Tk cannot synthesize Latin keysyms under every Windows input layout.
+        keys = {'<Control-z>': (90, 4), '<Control-Shift-Z>': (90, 5),
+                '<Control-s>': (83, 4), '<Control-Shift-S>': (83, 5),
+                '<Control-d>': (68, 4)}
+        def send():
+            if sys.platform == 'win32' and sequence in keys:
+                code, state = keys[sequence]
+                self.view.canvas.event_generate('<KeyPress>', keycode=code, state=state)
+            else:
+                self.view.canvas.event_generate(sequence)
+        self.view.canvas.focus_force()
+        self.app.after(30, send)
+        self.app.after(80, self.app.quit)
+        self.app.mainloop()
+        self.assertFalse(self.errors)
+
+    def test_draw_erase_picker_palette_and_shortcuts(self):
+        self.drag((0, 0), (3, 0))
+        self.assertEqual([self.app.document.to_image().getpixel((x, 0)) for x in range(4)], [BLACK] * 4)
+        self.assertIn('*', self.app.notebook.tab(self.app.notebook.select(), 'text'))
+        self.key('<Control-z>')
+        self.app.update()
+        self.assertFalse(self.view.editor.dirty)
+        self.key('<Control-Shift-Z>')
+        self.app.update()
+        self.assertTrue(self.view.editor.dirty)
+        self.app.select_tool('eraser')
+        self.drag((1, 0), (1, 2))
+        self.app.select_tool('eyedropper')
+        self.view._press(self.event(1, 1))
+        self.assertEqual(self.app.current_color, TRANSPARENT)
+        self.app.select_tool('pencil')
+        self.drag((3, 2), (3, 2))
+        self.assertEqual(self.app.document.to_image().getpixel((3, 2)), TRANSPARENT)
+        self.assertIn(TRANSPARENT, self.app.palette_panel.colors)
+        self.app.select_color((255, 0, 0, 255))
+        self.drag((1, 1), (1, 1))
+        self.assertEqual(self.app.document.to_image().getpixel((1, 1)), (255, 0, 0, 255))
+
+    def test_palette_keeps_unused_colors_and_edits_them(self):
+        red = (255, 0, 0, 255)
+        self.app.add_palette_color()
+        added = self.app.current_color
+        self.assertIn(added, self.app.document.palette.values())
+        self.assertIn(added, self.app.palette_panel.colors)
+        self.app.edit_palette_color(added, (0, 0, 255, 255))
+        self.assertIn((0, 0, 255, 255), self.app.document.palette.values())
+        self.app.select_tool('eraser')
+        self.drag((0, 0), (3, 2))
+        self.assertIn(red, self.app.document.palette.values())
+        self.assertIn(red, self.app.palette_panel.colors)
+        self.app.delete_palette_color(red)
+        self.assertNotIn(red, self.app.document.palette.values())
+        self.assertNotIn(red, self.app.palette_panel.colors)
+        self.app.select_color(TRANSPARENT)
+        self.assertTrue(self.app.palette_panel.color_button.instate(['disabled']))
+
+    def test_hex_keyboard_clipboard_in_both_modes(self):
+        entry = self.app.palette_panel.hex_entry
+
+        def send(code, key):
+            entry.focus_force()
+            self.app.update()
+            if sys.platform == 'win32':
+                entry.event_generate('<KeyPress>', keycode=code, state=4)
+            else:
+                entry.event_generate(f'<Control-{key}>')
+            self.app.update()
+
+        def paste(value):
+            self.app.clipboard_clear()
+            self.app.clipboard_append(value)
+            send(86, 'v')
+
+        self.app.select_color(TRANSPARENT)
+        original = self.app.document
+        paste('  12aB34  ')
+        self.assertEqual(self.app.current_color, (18, 171, 52, 255))
+        self.assertEqual(self.app.document, original)
+        send(67, 'c')
+        self.assertEqual(self.app.clipboard_get(), '#12AB34')
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        original = voxel.voxels.copy()
+        paste('#a3c')
+        self.assertEqual(voxel.edit_color, '#aa33cc')
+        self.assertEqual(voxel.voxels, original)
+        send(67, 'c')
+        self.assertEqual(self.app.clipboard_get(), '#AA33CC')
+        self.assertFalse(self.errors)
+
+    def test_sketch_palette_eyedropper_and_height(self):
+        image_path = self.path.with_suffix('.png')
+        Image.new('RGB', (40, 30), (12, 34, 56)).save(image_path)
+        self.app.geometry('800x720')
+        with patch('pixel_studio.app.filedialog.askopenfilename', return_value=image_path):
+            self.app.open_sketch()
+        self.app.update()
+        panel = self.app._shown_sketch
+        self.assertEqual(len(self.app.notebook.tabs()), 1)
+        self.app.select_color((255, 0, 0, 255))
+        self.app.palette_panel.on_eyedropper()
+        self.assertEqual(panel.canvas.cget('cursor'), 'crosshair')
+        panel.canvas.event_generate('<ButtonPress-1>', x=panel.canvas.winfo_width() // 2,
+                                    y=panel.canvas.winfo_height() // 2)
+        self.assertEqual(self.app.current_color, (12, 34, 56, 255))
+        self.assertEqual(panel.canvas.cget('cursor'), 'fleur')
+        initial = panel.winfo_height()
+        split = self.app.sketch_split
+        x, y = split.sash_coord(0)
+        split.sash_place(0, x, y + 25)
+        self.app.update()
+        self.assertEqual(panel.winfo_height(), initial - 25)
+
+        model = Path(__file__).resolve().parents[1] / 'examples' / 'voxel_chunk.json'
+        self.app.open_voxel_mode(model)
+        with patch('pixel_studio.app.filedialog.askopenfilename', return_value=image_path):
+            self.app.open_sketch()
+        self.app.update()
+        voxel = self.app.active_voxel
+        self.assertTrue(voxel.voxels)
+        panel = self.app._shown_sketch
+        voxel.select_edit_tool('eyedropper')
+        panel.canvas.event_generate('<ButtonPress-1>', x=panel.canvas.winfo_width() // 2,
+                                    y=panel.canvas.winfo_height() // 2)
+        self.assertEqual(voxel.edit_color, '#0c2238')
+        self.app.geometry('650x400')
+        self.app.update()
+        self.assertGreater(panel.canvas.winfo_height(), 1)
+        self.assertTrue(voxel.inspector.winfo_ismapped())
+        self.assertGreaterEqual(self.app.palette_controls.winfo_height(), voxel.inspector.winfo_reqheight())
+        self.assertFalse(self.errors)
+
+    def test_shapes_preview_and_undo(self):
+        self.app._create_document(12, 12)
+        self.app.update()
+        self.view = self.app.viewport
+        for tool in ('line', 'square', 'circle'):
+            with self.subTest(tool=tool):
+                original = self.app.document
+                self.app.select_tool(tool)
+                self.view._press(self.event(1, 1))
+                self.view._motion(self.event(7, 9))
+                self.assertEqual(self.app.document, original)
+                self.assertTrue(self.view.canvas.find_withtag('shape_preview'))
+                self.view._release(self.event(7, 9))
+                image = self.app.document.to_image()
+                expected = {'line': (7, 9), 'square': (7, 7), 'circle': (4, 1)}
+                self.assertEqual(image.getpixel(expected[tool]), BLACK)
+                if tool == 'square':
+                    self.assertEqual(image.getpixel((4, 4)), TRANSPARENT)
+                elif tool == 'circle':
+                    self.assertEqual(image.getpixel((4, 4)), BLACK)
+                self.view.editor.undo()
+                self.view.refresh()
+                self.assertEqual(self.app.document, original)
+
+    def test_stroke_defers_intermediate_redraws_and_flushes_on_release(self):
+        self.view._press(self.event(0, 0))
+        for x in range(1, 4):
+            self.view._motion(self.event(x, 0))
+        self.assertIsNotNone(self.view._refresh_id)
+        self.view._release(self.event(3, 0))
+        self.assertIsNone(self.view._refresh_id)
+        self.assertEqual([self.app.document.to_image().getpixel((x, 0)) for x in range(4)], [BLACK] * 4)
+
+    def test_create_document_and_recent_file_menu(self):
+        self.app._create_document(2, 3)
+        self.assertEqual(self.app.document.width, 2)
+        self.assertEqual(self.app.document.height, 3)
+        self.assertIsNone(self.app.document.source)
+        self.assertEqual(set(self.app.document.to_image().getdata()), {TRANSPARENT})
+        paths = []
+        for index in range(12):
+            path = Path(self.directory.name) / f'recent-{index}.json'
+            path.write_text(self.path.read_text(encoding='utf-8'), encoding='utf-8')
+            self.app._add_recent_file(path)
+            paths.append(path.resolve())
+        self.assertEqual(self.app.settings.recent_files, tuple(str(path) for path in reversed(paths[-10:])))
+        self.app._populate_recent_menu()
+        self.assertEqual(self.app.recent_menu.index('end'), 9)
+        self.assertIn('recent-11.json', self.app.recent_menu.entrycget(0, 'label'))
+        missing = Path(self.directory.name) / 'missing.json'
+        with patch('pixel_studio.app.messagebox.showerror') as show_error:
+            self.app.open_recent(missing)
+        show_error.assert_called_once()
+
+    def test_ctrl_n_opens_create_dialog(self):
+        with patch.object(self.app, 'create_document') as create_document:
+            event = SimpleNamespace(widget=self.view.canvas, keysym='n', keycode=78, state=4)
+            self.assertEqual(self.app._hotkey_pressed(event), 'break')
+        create_document.assert_called_once()
+
+    def test_resize_and_duplicate_document(self):
+        self.app.resize_document(6, 4, ('right', 'bottom'))
+        self.assertEqual((self.app.document.width, self.app.document.height), (6, 4))
+        self.assertEqual(self.app.document.to_image().getpixel((2, 1)), (255, 0, 0, 255))
+        self.assertIn('*', self.app.notebook.tab(self.app.notebook.select(), 'text'))
+        original = self.app.document
+        self.app.duplicate_document()
+        duplicate = self.app.document
+        self.assertIsNone(duplicate.source)
+        self.assertEqual(duplicate.to_image().tobytes(), original.to_image().tobytes())
+        self.assertNotEqual(duplicate.name, original.name)
+
+    def test_settings_open_in_separate_window_and_apply_appearance(self):
+        self.app.show_settings()
+        self.app.update()
+        window = self.app.settings_window
+        self.assertIsNotNone(window)
+        self.assertNotEqual(str(window), str(self.app))
+        # X11/Wayland window managers may adjust requested positions for
+        # decorations and work areas. Verify approximate centering, not pixels.
+        tolerance = 64 if sys.platform.startswith('linux') else 1
+        self.assertAlmostEqual(window.winfo_rootx() + window.winfo_width() / 2,
+                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=tolerance)
+        self.assertAlmostEqual(window.winfo_rooty() + window.winfo_height() / 2,
+                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=tolerance)
+        self.assertTrue(self.app.editor_frame.winfo_ismapped())
+        self.assertIn('appearance', self.app._settings_category_buttons)
+        self.app.setting_values['background_color'].set('#20222E')
+        self.app.setting_values['grid_width'].set('4')
+        self.app.setting_values['grid_height'].set('5')
+        self.app.setting_values['grid_color'].set('#45404A')
+        self.app._settings_checkerboard.set(False)
+        self.app.save_settings()
+        self.assertIsNone(self.app.settings_window)
+        self.assertEqual(self.app.settings.background_color, '#20222E')
+        self.assertEqual((self.app.settings.grid_width, self.app.settings.grid_height), (4, 5))
+        self.assertFalse(self.app.settings.checkerboard_background)
+        self.assertFalse(self.app.checkerboard_enabled.get())
+
+    def test_hotkey_settings_and_tooltip(self):
+        self.assertEqual(self.app.tool_tooltips['eraser'].text, 'Ластик (E)')
+        self.app.show_settings('hotkeys')
+        self.app.update()
+        self.assertEqual(self.app._settings_hotkeys['toggle_checkerboard'].get(), 'Ctrl+G')
+        self.assertEqual(self.app._settings_hotkeys['zoom_in'].get(), 'Ctrl++')
+        canvas = self.app._settings_content_canvas
+        before = canvas.yview()
+        event = SimpleNamespace(x_root=canvas.winfo_rootx() + 10, y_root=canvas.winfo_rooty() + 10, delta=-120)
+        self.assertEqual(self.app._scroll_settings_content(event), 'break')
+        self.assertGreater(canvas.yview()[0], before[0])
+        self.app._settings_hotkeys['eraser'].set('Q')
+        self.app.save_settings()
+        self.assertEqual(self.app.settings.hotkeys['eraser'], 'Q')
+        self.assertEqual(self.app.tool_tooltips['eraser'].text, 'Ластик (Q)')
+        self.app.select_tool('pencil')
+        event = SimpleNamespace(widget=self.view.canvas, keycode=81, keysym='q', state=0)
+        self.assertEqual(self.app._hotkey_pressed(event), 'break')
+        self.assertEqual(self.app.active_tool, 'eraser')
+
+    def test_selection_keys_and_single_history_action(self):
+        self.app.select_tool('select')
+        self.drag((0, 0), (1, 1))
+        self.assertEqual(self.view.editor.selection, (0, 0, 2, 2))
+        self.drag((0, 0), (2, 1))
+        self.assertEqual(self.app.document.to_image().getpixel((0, 0)), (255, 0, 0, 255))
+        self.assertEqual(len(self.view.editor.undo_stack), 0)
+        self.key('<Escape>')
+        self.app.update()
+        self.assertFalse(self.view.editor.dirty)
+        self.drag((0, 0), (1, 1))
+        self.drag((0, 0), (2, 1))
+        self.key('<Return>')
+        self.app.update()
+        self.assertEqual(len(self.view.editor.undo_stack), 1)
+        self.assertIsNone(self.view.editor.selection)
+        self.app.history_action('undo')
+        self.assertFalse(self.view.editor.dirty)
+        self.drag((0, 0), (1, 1))
+        self.key('<Control-d>')
+        self.app.update()
+        self.assertIsNone(self.view.editor.selection)
+
+    def test_selection_copy_cut_paste_and_new_canvas(self):
+        self.app.select_tool('select')
+        self.drag((0, 0), (1, 0))
+        self.app.selection_action('copy')
+        self.assertEqual(self.app.selection_clipboard[0][0], (255, 0, 0, 255))
+        self.app.selection_action('paste')
+        self.assertIsNotNone(self.view.editor.selection)
+        self.app.selection_action('cut')
+        self.assertEqual(self.view.editor.document.to_image().getpixel((1, 1)), TRANSPARENT)
+        self.app.selection_action('new_canvas')
+        self.assertEqual(self.app.document.width, 2)
+        self.assertEqual(self.app.document.height, 1)
+
+    def test_pan_any_tool_zoom_and_coordinate_mapping(self):
+        doc = self.app.document
+        for tool in self.app.tool_buttons:
+            self.app.select_tool(tool)
+            self.view.canvas.event_generate('<ButtonPress-2>', x=120, y=120)
+            self.view.canvas.event_generate('<B2-Motion>', x=143, y=137)
+            self.view.canvas.event_generate('<ButtonRelease-2>', x=143, y=137)
+            self.assertEqual(self.app.document, doc)
+        self.app.select_tool('pan')
+        self.drag((0, 0), (2, 2))
+        self.assertEqual(self.app.document, doc)
+        self.app.select_tool('pencil')
+        focal = self.event(2, 1)
+        self.view._change_zoom(8, (focal.x, focal.y))
+        self.assertEqual(self.view.pixel_at(focal), (2, 1))
+        self.drag((2, 1), (2, 1))
+        self.assertEqual(self.app.document.to_image().getpixel((2, 1)), BLACK)
+        self.assertEqual(self.app.document.to_image().getpixel((1, 1)), (255, 0, 0, 255))
+        self.assertFalse(self.errors)
+
+    def test_checkerboard_toggle_is_visual_and_persisted(self):
+        self.assertTrue(self.app.checkerboard_enabled.get())
+        self.assertFalse(self.view.canvas.find_withtag('checker'))
+        self.app.select_tool('eraser')
+        self.drag((0, 0), (0, 0))
+        self.assertTrue(self.view.canvas.find_withtag('checker'))
+        pixels_before = self.app.document.pixels
+        palette_before = self.app.document.palette
+        self.app.checkerboard_enabled.set(False)
+        self.app.toggle_checkerboard()
+        self.app.update()
+        self.assertFalse(self.view.canvas.find_withtag('checker'))
+        self.assertEqual(self.app.document.pixels, pixels_before)
+        self.assertEqual(self.app.document.palette, palette_before)
+        self.assertFalse(self.app.settings_store.load().checkerboard_background)
+        self.app.checkerboard_enabled.set(True)
+        self.app.toggle_checkerboard()
+        self.app.update()
+        self.assertTrue(self.view.canvas.find_withtag('checker'))
+
+    def test_save_shortcuts_save_as_undo_and_export(self):
+        self.drag((0, 0), (0, 0))
+        self.key('<Control-s>')
+        self.app.update()
+        self.assertFalse(self.view.editor.dirty)
+        self.assertEqual(load_document(self.path).to_image().getpixel((0, 0)), BLACK)
+        self.drag((1, 0), (1, 0))
+        destination = Path(self.directory.name) / 'copy.json'
+        with patch('pixel_studio.app.filedialog.asksaveasfilename', return_value=str(destination)):
+            self.key('<Control-Shift-S>')
+            self.app.update()
+        self.assertTrue(destination.exists())
+        self.assertEqual(self.app.document.source, destination)
+        self.app.history_action('undo')
+        self.assertEqual(self.app.document.source, destination)
+        self.assertTrue(self.view.editor.dirty)
+        self.app.history_action('redo')
+        self.assertFalse(self.view.editor.dirty)
+        png = Path(self.directory.name) / 'export.png'
+        with patch('pixel_studio.app.filedialog.asksaveasfilename', return_value=str(png)):
+            self.app.export_png()
+        self.assertTrue(png.exists())
+        self.assertFalse(self.errors)
+
+    def test_close_cancel_save_failure_and_exit(self):
+        self.drag((0, 0), (0, 0))
+        with patch('pixel_studio.app.messagebox.askyesnocancel', return_value=None):
+            self.app.close_tab()
+        self.assertEqual(len(self.app.tabs), 1)
+        with patch('pixel_studio.app.messagebox.askyesnocancel', return_value=True), \
+             patch('pixel_studio.app.save_document', side_effect=OSError('disk full')), \
+             patch('pixel_studio.app.messagebox.showerror'):
+            self.app.close_tab()
+        self.assertEqual(len(self.app.tabs), 1)
+        self.assertTrue(self.view.editor.dirty)
+        with patch('pixel_studio.app.messagebox.askyesnocancel', return_value=True):
+            self.app.close_tab()
+        self.assertFalse(self.app.tabs)
+        self.assertEqual(load_document(self.path).to_image().getpixel((0, 0)), BLACK)
+        self.app.open_file(self.path)
+        self.view = self.app.viewport
+        self.drag((1, 1), (1, 1))
+        with patch('pixel_studio.app.messagebox.askyesnocancel', return_value=None), patch.object(self.app, 'destroy') as destroy:
+            self.app.request_exit()
+            destroy.assert_not_called()
+
+    def test_tabs_independent_history_and_fill(self):
+        self.drag((0, 0), (3, 0))
+        first = self.app.notebook.select()
+        other = Path(self.directory.name) / 'second.json'
+        other.write_bytes(self.path.read_bytes())
+        self.app.open_file(other)
+        self.app.update()
+        self.view = self.app.viewport
+        self.app.select_tool('fill')
+        self.view._press(self.event(2, 1))
+        self.assertTrue(self.view.editor.dirty)
+        self.app.history_action('undo')
+        self.assertFalse(self.view.editor.dirty)
+        self.app.notebook.select(first)
+        self.app.update()
+        self.assertTrue(self.app.viewport.editor.dirty)
+        self.assertIn(BLACK, self.app.palette_panel.colors)
+        self.assertFalse(self.errors)
+
+    def test_unsaved_document_dialog_cancel_and_save(self):
+        self.view.editor.document = replace(self.view.editor.document, source=None)
+        self.view.editor.saved = self.view.editor.document
+        self.view.refresh()
+        self.drag((0, 0), (0, 0))
+        with patch('pixel_studio.app.filedialog.asksaveasfilename', return_value=''):
+            self.assertFalse(self.app.save_file())
+        self.assertTrue(self.view.editor.dirty)
+        destination = Path(self.directory.name) / 'new.json'
+        with patch('pixel_studio.app.filedialog.asksaveasfilename', return_value=str(destination)):
+            self.assertTrue(self.app.save_file())
+        self.assertEqual(self.app.document.source, destination)
+        self.assertFalse(self.view.editor.dirty)
+
+    def test_palette_click_and_middle_pan_during_stroke(self):
+        red_x, red_y, _ = self.app.palette_panel._cells[1]
+        self.app.palette_panel._choose(SimpleNamespace(x=red_x + 2, y=red_y + 2))
+        self.assertEqual(self.app.current_color, (255, 0, 0, 255))
+        transparent_x, transparent_y, _ = self.app.palette_panel._cells[0]
+        self.app.palette_panel._choose(SimpleNamespace(x=transparent_x + 2, y=transparent_y + 2))
+        self.assertEqual(self.app.current_color, TRANSPARENT)
+        self.app.select_color(BLACK)
+        self.view._press(self.event(0, 0))
+        before = self.app.document
+        self.view._start_pan(SimpleNamespace(x=10, y=10))
+        self.view._pan(SimpleNamespace(x=30, y=30))
+        self.view._end_pan(SimpleNamespace(x=30, y=30))
+        self.view._release(self.event(3, 2))
+        self.assertEqual(self.app.document, before)
+        self.assertEqual(len(self.view.editor.undo_stack), 1)
+
+    def test_palette_add_tile_adds_and_selects_a_color(self):
+        colors_before = len(self.app.palette_panel.colors)
+        add_x, add_y, add_tile = self.app.palette_panel._cells[-1]
+        self.assertIs(add_tile, self.app.palette_panel.ADD_COLOR)
+        self.app.palette_panel._choose(SimpleNamespace(x=add_x + 2, y=add_y + 2))
+        self.assertEqual(len(self.app.palette_panel.colors), colors_before + 1)
+        self.assertIn(self.app.current_color, self.app.palette_panel.colors)
+
+    def test_palette_eyedropper_edits_selected_color_without_switching_tool(self):
+        self.app.select_tool('pencil')
+        self.drag((0, 0), (0, 0))
+        self.app.select_color((255, 0, 0, 255))
+        self.app.activate_eyedropper()
+        self.assertEqual(self.app.active_tool, 'pencil')
+        self.view._press(self.event(0, 0))
+        self.assertEqual(self.app.current_color, BLACK)
+        self.assertNotIn((255, 0, 0, 255), self.app.document.palette.values())
+
+    def test_language_fallback_refreshes_interface_without_restart(self):
+        self.app.change_language('missing-language')
+        self.app.update()
+        self.assertEqual(self.app.settings.language, 'ru')
+        self.assertTrue(self.app.header.winfo_exists())
+        self.assertFalse(self.errors)
+
+    def test_palette_panel_starts_at_200px_and_is_limited_to_300px(self):
+        self.app.update_idletasks()
+        self.assertLessEqual(self.app.palette_panel.winfo_width(), 205)
+        self.app.editor_panes.sash_place(0, 100, 0)
+        self.app._limit_palette_width()
+        self.app.update_idletasks()
+        self.assertLessEqual(self.app.palette_panel.winfo_width(), 305)
+
+
+    def test_shared_history_window_and_scene_undo(self):
+        self.drag((0, 0), (1, 0))
+        self.app.show_history()
+        self.app.history_window.refresh()
+        self.assertEqual(self.app.history_window.listbox.size(), 2)
+        self.app.history_window.listbox.selection_clear(0, tk.END)
+        self.app.history_window.listbox.selection_set(0)
+        self.app.history_window.jump()
+        self.assertFalse(self.view.editor.dirty)
+        self.app.history_window.destroy()
+
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        before = len(voxel.scene_objects)
+        voxel.create_scene_object(0)
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        self.app.history_action('undo')
+        self.assertEqual(len(voxel.scene_objects), before)
+        self.app.history_action('redo')
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        old = voxel.world_offset
+        voxel.move_scene_selection((1, 0, 0))
+        self.app.history_action('undo')
+        self.assertEqual(voxel.world_offset, old)
+        self.assertFalse(self.errors)
+
+
+if __name__ == '__main__':
+    unittest.main()

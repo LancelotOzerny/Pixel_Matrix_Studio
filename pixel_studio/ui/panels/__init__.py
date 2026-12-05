@@ -1,0 +1,1 @@
+"""Pixel Matrix Studio package."""
