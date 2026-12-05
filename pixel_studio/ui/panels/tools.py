@@ -56,6 +56,7 @@ class FloatingToolPanel(tk.Canvas):
         super().__init__(master, highlightthickness=0, borderwidth=0)
         self.content = tk.Frame(self, bg=PANEL)
         self._content_item = self.create_window(5, 15, window=self.content, anchor='nw')
+        self._visible = True
         self._target = None
         self._resize_binding = None
         self._position = (11, 16)
@@ -77,6 +78,13 @@ class FloatingToolPanel(tk.Canvas):
         self._place()
         # Canvas.lift raises drawing items, so explicitly raise the widget.
         tk.Misc.lift(self)
+
+    def set_visible(self, visible):
+        self._visible = bool(visible)
+        if self._visible:
+            self._place()
+        else:
+            self.place_forget()
 
     def detach(self):
         if self._target is not None and self._target.winfo_exists() and self._resize_binding:
@@ -105,7 +113,7 @@ class FloatingToolPanel(tk.Canvas):
         self._place()
 
     def _place(self, event=None):
-        if self._target is None:
+        if self._target is None or not self._visible:
             return
         width, height = self.winfo_reqwidth(), self.winfo_reqheight()
         x, y = self._position
