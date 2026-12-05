@@ -16,6 +16,9 @@ from .model import PixelDocument
 from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
 from .project_format import project_type
+from .library import ResourceLibrary
+from .history_panel import HistoryPanel
+from .shortcuts import canonical, event_binding, accepts_editor_shortcuts
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
 from .settings_schema import FieldType, all_fields, categories
@@ -41,6 +44,8 @@ class PixelStudioApp(tk.Tk):
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))
+        self.history_window = None
         localization.reload()
         localization.set_language(self.settings.language)
         if self.settings.language != localization.language_code:
@@ -107,6 +112,7 @@ class PixelStudioApp(tk.Tk):
                                  (tr('image.duplicate'), self.duplicate_document)]),
             (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
                      (tr('sketch.open'), self.open_sketch),
+                      ('История', self.show_history),
                      (None, None),
                      (tr('menu.zoom_in'), lambda: self.viewport.zoom_in()),
                      (tr('menu.zoom_out'), lambda: self.viewport.zoom_out()),
@@ -162,7 +168,7 @@ class PixelStudioApp(tk.Tk):
             '<Return>': lambda: self.viewport.finish(),
             '<Escape>': lambda: self.viewport.finish(cancel=True),
         }.items():
-            self.bind(sequence, lambda event, action=action: self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action))
+            self.bind(sequence, lambda event, action=action: (self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action)) if accepts_editor_shortcuts(event) else None)
         self.bind('<KeyPress>', self._physical_shortcut)
         self.bind('<KeyPress>', self._hotkey_pressed, add='+')
 
@@ -179,7 +185,7 @@ class PixelStudioApp(tk.Tk):
             [('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
             [(tr('menu.zoom_in'),lambda:voxel.scale(1.12)),(tr('menu.zoom_out'),lambda:voxel.scale(1/1.12)),
              (tr('menu.fit'),voxel.reset_view),(tr('menu.center'),voxel.reset_view),
-             ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch)]
+             ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch),('История',self.show_history)]
         ]
         for label,action in groups[index]:
             current.add_command(label=label,command=action)
@@ -377,7 +383,7 @@ class PixelStudioApp(tk.Tk):
             self.recent_menu.add_command(label=label, command=lambda path=path: self.open_recent(path))
 
     def _physical_shortcut(self, event):
-        if self.active_voxel:
+        if self.active_voxel or not accepts_editor_shortcuts(event):
             return None
         # Windows virtual key codes remain stable under Russian keyboard layouts.
         if sys.platform != 'win32' or not event.state & 4:
@@ -402,28 +408,16 @@ class PixelStudioApp(tk.Tk):
 
     @staticmethod
     def _canonical_hotkey(value: str) -> str:
-        return value.replace(' ', '').upper().replace('CONTROL+', 'CTRL+')
+        return canonical(value)
 
     def _event_hotkey(self, event) -> str:
-        if sys.platform == 'win32' and 65 <= event.keycode <= 90:
-            key = chr(event.keycode)
-        elif sys.platform == 'win32' and event.keycode == 187:
-            key = '+'
-        elif sys.platform == 'win32' and event.keycode == 189:
-            key = '-'
-        else:
-            key = event.keysym.upper()
-        if key in ('PLUS', 'EQUAL'):
-            key = '+'
-        elif key == 'MINUS':
-            key = '-'
-        return ('CTRL+' if event.state & 4 else '') + key
+        return event_binding(event)
 
     def _hotkey_pressed(self, event):
+        if not accepts_editor_shortcuts(event):
+            return None
         if self.active_voxel:
             return self.active_voxel.dispatch_key(event)
-        if event.widget.winfo_class() in {'Entry', 'TEntry', 'Spinbox', 'TSpinbox'}:
-            return None
         hotkey = self._event_hotkey(event)
         for action, binding in self.settings.hotkeys.items():
             if binding and self._canonical_hotkey(binding) == hotkey:
@@ -1410,6 +1404,12 @@ class PixelStudioApp(tk.Tk):
         self.notebook.tab(key, text=name + (' *' if editor.dirty or self.sketch_is_dirty(key) else ''))
         if self.viewport is viewport:
             self._tab_changed()
+
+    def show_history(self):
+        if self.history_window is None or not self.history_window.winfo_exists():
+            self.history_window = HistoryPanel(self)
+        else:
+            self.history_window.lift()
 
     def history_action(self, action):
         voxel = self.active_voxel
