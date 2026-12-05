@@ -27,6 +27,9 @@ class HistoryPanel(tk.Toplevel):
         return self.app.viewport.editor
 
     def refresh(self):
+        if self._refresh_job is not None:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
         target = self.target()
         undo, redo = (len(target.undo_stack), len(target.redo_stack)) if target is not None else (0,0)
         signature = (id(target), undo, redo)
