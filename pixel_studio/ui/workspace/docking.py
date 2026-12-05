@@ -39,6 +39,7 @@ class DockingMixin:
         self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.external_sketch_handle, 'sketch', self.reference_panes)
         self.reference_panes.bind('<ButtonRelease-1>', self._remember_sketch_size, add='+')
+        self.history_panes.bind('<ButtonRelease-1>', self._remember_history_size, add='+')
         self._apply_workspace()
 
     def _bind_dock_handle(self, handle, panel, container):
@@ -56,6 +57,8 @@ class DockingMixin:
         self._clear_dock_preview()
         if panel == 'sketch':
             widget = self._sketch_host()
+        elif panel == 'history':
+            widget = self.history_window
         elif panel == 'sidebar':
             widget = self.palette_sidebar
         else:
@@ -93,6 +96,8 @@ class DockingMixin:
             dock_width, dock_height = layout['widths'][mode], layout['height']
         elif panel == 'sketch':
             dock_width, dock_height = layout['sketch_width'], layout['sketch_height']
+        elif panel == 'history':
+            dock_width, dock_height = layout['history_width'], layout['history_height']
         else:
             dock_width, dock_height = layout['hierarchy_width'], layout['hierarchy_height']
         minimum_center = (330 if mode == '3D' else 300) if panel == 'sidebar' else 160
@@ -266,7 +271,7 @@ class DockingMixin:
         widget.tk.call('wm', 'transient', widget._w, self._w)
         geometry = self._workspace_layout['geometry'].get(key, '320x440+80+80')
         widget.tk.call('wm', 'geometry', widget._w, geometry)
-        command = widget.register(lambda: self.set_panel_position(key, 'right'))
+        command = widget.register(lambda: self.set_panel_position(key, 'hidden' if key == 'history' else 'right'))
         previous = getattr(widget, '_dock_close_command', None)
         widget.tk.call('wm', 'protocol', widget._w, 'WM_DELETE_WINDOW', command)
         if previous:
@@ -275,6 +280,8 @@ class DockingMixin:
 
     def _capture_floating_geometry(self):
         pairs = [('sidebar', self.palette_sidebar), ('sketch', self.sketch_external)]
+        if self.history_window is not None and self.history_window.winfo_exists():
+            pairs.append(('history', self.history_window))
         voxel = self.active_voxel
         if voxel is not None:
             pairs.append(('hierarchy', voxel.hierarchy_panel))
@@ -295,9 +302,42 @@ class DockingMixin:
         for voxel in self.voxel_tabs.values():
             self._apply_hierarchy(voxel)
         self._apply_tools()
+        self._apply_history_panel()
         self._sync_sketch()
         self._sync_hierarchy_group()
         self._schedule_palette_width_limit()
+
+    def _apply_history_panel(self):
+        from pixel_studio.ui.panels.history import HistoryPanel
+        layout = self._workspace_layout
+        position = layout['history']
+        panel = self.history_window
+        if panel is not None and not panel.winfo_exists():
+            self.history_window = panel = None
+        if position == 'hidden':
+            if panel is not None:
+                dock_pair(self.history_panes, self.reference_panes, panel, 'hidden')
+                panel.destroy()
+                self.history_window = None
+            return
+        if panel is None:
+            self.history_window = panel = HistoryPanel(self)
+            self._bind_dock_handle(panel.drag_handle, 'history', self.history_panes)
+        size = layout['history_width' if position in ('left', 'right') else 'history_height']
+        dock_pair(self.history_panes, self.reference_panes, panel, position, size)
+        if position == 'floating':
+            self._float_panel(panel, 'history', 'История')
+
+    def _remember_history_size(self, event):
+        position = self._workspace_layout['history']
+        if position not in ('left', 'right', 'top', 'bottom') or not self.history_panes.identify(event.x, event.y):
+            return
+        panel = self.history_window
+        if panel is not None and panel.winfo_exists():
+            horizontal = position in ('left', 'right')
+            self._workspace_layout['history_width' if horizontal else 'history_height'] = (
+                panel.winfo_width() if horizontal else panel.winfo_height())
+            self._persist_workspace()
 
     def _ensure_hierarchy_host(self, voxel, host):
         panel = voxel.hierarchy_panel
@@ -450,6 +490,16 @@ class DockingMixin:
         if panel == 'sketch':
             self.set_sketch_position('editor', position, geometry=geometry)
             return
+        if panel == 'history':
+            if position not in POSITIONS:
+                raise ValueError('Unknown history position')
+            self._capture_floating_geometry()
+            self._workspace_layout['history'] = position
+            if geometry is not None:
+                self._workspace_layout['geometry']['history'] = geometry
+            self._apply_history_panel()
+            self._persist_workspace()
+            return
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:
             raise ValueError('Unknown panel or position')
         self._capture_floating_geometry()
@@ -568,7 +618,9 @@ class DockingMixin:
             visible = self._workspace_layout['sketch_position'] != 'hidden'
             panels.add_command(label=('Скрыть ' if visible else 'Показать ') + 'эскиз',
                                command=lambda: self.set_sketch_position('editor' if visible else 'sidebar', 'hidden' if visible else 'bottom'))
-        panels.add_command(label='История (отдельное окно)', command=self.show_history)
+        history_visible = self._workspace_layout['history'] != 'hidden' and self.history_window is not None and self.history_window.winfo_exists()
+        panels.add_command(label=('Скрыть ' if history_visible else 'Показать ') + 'историю',
+                           command=lambda: self.set_panel_position('history', 'hidden' if history_visible else 'floating'))
         menu.add_cascade(label='Панели', menu=panels)
         spaces = self._popup_menu(menu)
         for name in sorted(self.workspace_store.layouts):

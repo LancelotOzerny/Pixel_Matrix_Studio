@@ -96,10 +96,12 @@ class CommandMixin:
         return "break"
 
     def show_history(self):
-        if self.history_window is None or not self.history_window.winfo_exists():
-            self.history_window = HistoryPanel(self)
+        if self._workspace_layout['history'] == 'hidden':
+            self.set_panel_position('history', 'floating')
         else:
-            self.history_window.lift()
+            self._apply_history_panel()
+            if self.history_window is not None:
+                self.history_window.lift()
 
     def history_action(self, action):
         voxel = self.active_voxel

@@ -3,13 +3,12 @@ import tkinter as tk
 from tkinter import ttk
 
 
-class HistoryPanel(tk.Toplevel):
+class HistoryPanel(tk.Frame):
     def __init__(self, parent):
-        super().__init__(parent)
+        super().__init__(parent.history_panes)
         self.app = parent
-        self.title('История')
-        self.geometry('310x390')
-        self.transient(parent)
+        self.drag_handle = ttk.Label(self, text='⠿  История', cursor='fleur', style='CardTitle.TLabel', padding=(5, 5))
+        self.drag_handle.pack(fill='x')
         self.listbox = tk.Listbox(self, exportselection=False)
         self.listbox.pack(fill='both', expand=True, padx=8, pady=8)
         self.listbox.bind('<Double-Button-1>', self.jump)
@@ -17,7 +16,6 @@ class HistoryPanel(tk.Toplevel):
         ttk.Button(self, text='Перейти к выбранному состоянию', command=self.jump).pack(fill='x', padx=8, pady=(0,8))
         self._signature = None
         self._refresh_job = None
-        self.protocol('WM_DELETE_WINDOW', self.destroy)
         self.refresh()
 
     def target(self):

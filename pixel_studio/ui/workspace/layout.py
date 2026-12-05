@@ -35,9 +35,12 @@ class WorkspaceMixin:
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        self.reference_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+        self.history_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+                                            sashwidth=9, sashrelief='flat', opaqueresize=True)
+        self.history_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.reference_panes = tk.PanedWindow(self.history_panes, orient='horizontal', bg=BG, bd=0,
                                               sashwidth=9, sashrelief='flat', opaqueresize=True)
-        self.reference_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.history_panes.add(self.reference_panes, minsize=160, stretch='always')
         panes = tk.PanedWindow(self.reference_panes, orient='horizontal', bg=BG, bd=0, sashwidth=9,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
         self.reference_panes.add(panes, minsize=160, stretch='always')

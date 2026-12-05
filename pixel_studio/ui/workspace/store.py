@@ -10,12 +10,14 @@ DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
            'geometry': {}, 'sketch_tabbed': False,
            'sketch_target': 'sidebar', 'sketch_position': 'bottom',
            'sketch_width': 300, 'sketch_height': 260,
-           'hierarchy_target': 'editor', 'hierarchy_relative': 'tab'}
+           'hierarchy_target': 'editor', 'hierarchy_relative': 'tab',
+           'history': 'hidden', 'history_width': 300, 'history_height': 240,
+           'tool_anchor': 'free', 'tool_xy': {'2D': [11, 16], '3D': [11, 16]}}
 
 def normalize(raw):
     raw = raw if isinstance(raw, dict) else {}
     result = deepcopy(DEFAULT)
-    for key in ('sidebar', 'hierarchy'):
+    for key in ('sidebar', 'hierarchy', 'history'):
         if raw.get(key) in POSITIONS:
             result[key] = raw[key]
     if type(raw.get('tools')) is bool:
@@ -27,7 +29,7 @@ def normalize(raw):
                 result['widths'][mode] = max(180, min(1600, widths[mode]))
     if type(raw.get('height')) is int:
         result['height'] = max(120, min(1200, raw['height']))
-    for key in ('hierarchy_width', 'hierarchy_height'):
+    for key in ('hierarchy_width', 'hierarchy_height', 'history_width', 'history_height'):
         if type(raw.get(key)) is int:
             result[key] = max(120, min(1600, raw[key]))
     if type(raw.get('sketch_tabbed')) is bool:
@@ -53,10 +55,17 @@ def normalize(raw):
         result['hierarchy_relative'] = raw['hierarchy_relative']
     if result['hierarchy'] == 'hidden':
         result['hierarchy_target'] = 'editor'
+    if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom'):
+        result['tool_anchor'] = raw['tool_anchor']
+    if isinstance(raw.get('tool_xy'), dict):
+        for mode in ('2D', '3D'):
+            xy = raw['tool_xy'].get(mode)
+            if isinstance(xy, list) and len(xy) == 2 and all(type(v) is int for v in xy):
+                result['tool_xy'][mode] = [max(0, min(16000, v)) for v in xy]
     geometry = raw.get('geometry')
     if isinstance(geometry, dict):
         import re
-        for key in ('sidebar', 'hierarchy', 'sketch'):
+        for key in ('sidebar', 'hierarchy', 'sketch', 'history'):
             value = geometry.get(key)
             if isinstance(value, str) and re.fullmatch(r'\d{2,4}x\d{2,4}[+-]\d{1,5}[+-]\d{1,5}', value):
                 result['geometry'][key] = value
