@@ -44,18 +44,21 @@ class WorkspaceMixin:
         self._palette_width_adjustment = None
         self._palette_dragging = False
         self.workspace = ttk.Frame(panes)
-        self.palette_sidebar = ttk.Frame(panes)
+        self.palette_sidebar = tk.Frame(panes, bg=BG)
         self.sketch_panels: dict[str, SketchPanel] = {}
         self._shown_sketch = None
         self._sketch_height_adjustment = None
+        self.sidebar_drag_handle = ttk.Label(self.palette_sidebar, text='⠿  Панели', cursor='fleur', style='Muted.TLabel')
+        self.sidebar_drag_handle.pack(fill='x', padx=4, pady=3)
         self.inspector_bar = ttk.Frame(self.palette_sidebar)
-        self.inspector_bar.pack(fill='x', pady=(36, 7))
+        self.inspector_bar.pack(fill='x', pady=(4, 7))
         self.sketch_split = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
                                           sashwidth=9, sashrelief='flat', opaqueresize=True)
         self.sketch_split.pack(fill='both', expand=True)
         self.palette_controls = ttk.Frame(self.sketch_split)
         self.sketch_area = ttk.Frame(self.sketch_split)
         self.sketch_split.add(self.palette_controls, stretch='always')
+        self.sketch_tabs = ttk.Notebook(self.sketch_split, style='Studio.TNotebook')
         self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
                                         style='Selected.Inspector.TButton', command=self._show_palette)
         self.palette_title.pack(side='left', padx=(0, 3))
@@ -205,6 +208,8 @@ class WorkspaceMixin:
             self._schedule_palette_width_limit()
         self.status_label.configure(textvariable=voxel.status if voxel else self.status)
         self._sync_sketch()
+        if hasattr(self, '_workspace_layout'):
+            self._sync_floating_hierarchy()
         if voxel:
             self.tool_panel.detach()
             panel.include_transparent=False
