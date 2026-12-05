@@ -263,10 +263,13 @@ class EditorUITests(unittest.TestCase):
         window = self.app.settings_window
         self.assertIsNotNone(window)
         self.assertNotEqual(str(window), str(self.app))
+        # X11/Wayland window managers may adjust requested positions for
+        # decorations and work areas. Verify approximate centering, not pixels.
+        tolerance = 64 if sys.platform.startswith('linux') else 1
         self.assertAlmostEqual(window.winfo_rootx() + window.winfo_width() / 2,
-                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=1)
+                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=tolerance)
         self.assertAlmostEqual(window.winfo_rooty() + window.winfo_height() / 2,
-                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=1)
+                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=tolerance)
         self.assertTrue(self.app.editor_frame.winfo_ismapped())
         self.assertIn('appearance', self.app._settings_category_buttons)
         self.app.setting_values['background_color'].set('#20222E')
