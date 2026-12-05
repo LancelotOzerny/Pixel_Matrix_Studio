@@ -95,8 +95,8 @@ class PixelStudioApp(tk.Tk):
                   background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
         ttk.Label(brand, text=tr('app.title'), style='Title.TLabel').pack(side='left')
         self.file_menu = self._popup_menu()
-        self.recent_menu = self._popup_menu()
-        self.export_menu = self._popup_menu()
+        self.recent_menu = self._popup_menu(self.file_menu)
+        self.export_menu = self._popup_menu(self.file_menu)
         self.export_menu.add_command(label='PNG', command=self.export_png)
         self.file_menu_button = ttk.Button(self.header, text=tr('menu.file') + '  ▾', style='Toolbar.TButton',
                                            command=self._show_file_menu)
@@ -133,7 +133,7 @@ class PixelStudioApp(tk.Tk):
                 else:
                     menu.add_command(label=label, command=action)
             if title == tr('menu.view'):
-                language_menu = self._popup_menu()
+                language_menu = self._popup_menu(menu)
                 self.language_code = tk.StringVar(value=localization.language_code)
                 for code, name in localization.available_languages().items():
                     language_menu.add_radiobutton(label=name, value=code, variable=self.language_code,
@@ -219,8 +219,8 @@ class PixelStudioApp(tk.Tk):
         if path:
             self.open_voxel_mode(path)
 
-    def _popup_menu(self):
-        return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
+    def _popup_menu(self, parent=None):
+        return tk.Menu(parent if parent is not None else self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
                        activeforeground='#ffffff', bd=1, relief='flat', font=('Segoe UI', 10))
 
     def change_language(self, code: str) -> None:
@@ -253,7 +253,7 @@ class PixelStudioApp(tk.Tk):
         self.file_menu.add_command(label=tr('menu.open'), command=self.load_file)
         self.file_menu.add_cascade(label=tr('menu.recent'), menu=self.recent_menu)
         for mode,create,load in [('2D',self.create_document,self.load_file),('3D',self.open_voxel_mode,self.load_voxel_file)]:
-            submenu=self._popup_menu()
+            submenu=self._popup_menu(self.file_menu)
             submenu.add_command(label='Создать проект',command=create)
             submenu.add_command(label='Открыть JSON',command=load)
             self.file_menu.add_cascade(label=mode,menu=submenu)
