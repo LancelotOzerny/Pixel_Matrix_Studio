@@ -120,6 +120,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
                                           bd=0, sashwidth=7, sashrelief='flat')
         self.scene_panes.pack(fill='both', expand=True)
         viewport = ttk.Frame(self.scene_panes, style='Card.TFrame', padding=1)
+        self.viewport_frame = viewport
         self.scene_panes.add(viewport, minsize=160, stretch='always')
         self.floating_tools=FloatingToolPanel(viewport)
         tools=self.floating_tools.content
@@ -186,6 +187,9 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
         self.update_scene_mode_tools()
+        if hasattr(parent, '_workspace_layout'):
+            parent._apply_hierarchy(self)
+            self.floating_tools.set_visible(parent._workspace_layout['tools'])
         for widget in (self.canvas, self.hierarchy_tree):
             widget.bind('<Tab>', lambda event: self.toggle_scene_mode())
 
