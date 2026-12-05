@@ -770,9 +770,6 @@ class PixelStudioApp(tk.Tk):
         window.minsize(620, 380)
         window.transient(self)
         window.protocol('WM_DELETE_WINDOW', self._close_settings)
-        window.update_idletasks()
-        self._center_settings_window()
-
         self._create_setting_variables(window)
 
         main = ttk.Frame(window)
@@ -824,6 +821,10 @@ class PixelStudioApp(tk.Tk):
         ttk.Button(footer, text=tr('settings.cancel'), command=self._close_settings).pack(side='right')
         ttk.Button(footer, text=tr('settings.save'), style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
         self._show_settings_category(category)
+        window.update_idletasks()
+        self._center_settings_window()
+        # Re-evaluate once the window manager has mapped and decorated the window.
+        window.after_idle(self._center_settings_window)
 
     def _center_settings_window(self) -> None:
         window = self.settings_window
@@ -832,16 +833,17 @@ class PixelStudioApp(tk.Tk):
         window.update_idletasks()
         target_x = self.winfo_rootx() + (self.winfo_width() - window.winfo_width()) // 2
         target_y = self.winfo_rooty() + (self.winfo_height() - window.winfo_height()) // 2
-        frame_x = window.winfo_rootx() - window.winfo_x()
-        frame_y = window.winfo_rooty() - window.winfo_y()
-        window.geometry(f'+{max(0, target_x - frame_x)}+{max(0, target_y - frame_y)}')
-        window.update_idletasks()
-        # Window managers may apply decorations/placement only after mapping.
-        if window.winfo_ismapped():
-            dx = target_x - window.winfo_rootx()
-            dy = target_y - window.winfo_rooty()
-            if abs(dx) > 1 or abs(dy) > 1:
-                window.geometry(f'+{max(0, window.winfo_x() + dx)}+{max(0, window.winfo_y() + dy)}')
+        # wm_geometry coordinates describe the requested frame position.
+        # winfo_x/y can instead refer to the client origin under X11.
+        import re
+        position = re.search(r'([+-]\d+)([+-]\d+)$', window.wm_geometry())
+        if position is not None and window.winfo_ismapped():
+            x, y = map(int, position.groups())
+            x += target_x - window.winfo_rootx()
+            y += target_y - window.winfo_rooty()
+        else:
+            x, y = target_x, target_y
+        window.geometry(f'+{max(0, x)}+{max(0, y)}')
 
     def _scroll_settings_content(self, event):
         canvas = self._settings_content_canvas
