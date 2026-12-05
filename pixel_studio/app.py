@@ -835,6 +835,13 @@ class PixelStudioApp(tk.Tk):
         frame_x = window.winfo_rootx() - window.winfo_x()
         frame_y = window.winfo_rooty() - window.winfo_y()
         window.geometry(f'+{max(0, target_x - frame_x)}+{max(0, target_y - frame_y)}')
+        window.update_idletasks()
+        # Window managers may apply decorations/placement only after mapping.
+        if window.winfo_ismapped():
+            dx = target_x - window.winfo_rootx()
+            dy = target_y - window.winfo_rooty()
+            if abs(dx) > 1 or abs(dy) > 1:
+                window.geometry(f'+{max(0, window.winfo_x() + dx)}+{max(0, window.winfo_y() + dy)}')
 
     def _scroll_settings_content(self, event):
         canvas = self._settings_content_canvas
