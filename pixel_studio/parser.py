@@ -93,11 +93,11 @@ def document_data(document: PixelDocument) -> dict:
                 pixels=list(document.pixels))
     if "name" not in data and "fileName" not in data:
         data["name"] = document.name
-    return versioned(data, "2D")
+    return data
 
 
 def save_document(document: PixelDocument, path: str | Path) -> None:
-    save_json(document_data(document), path)
+    save_json(versioned(document_data(document), '2D'), path)
 
 
 def save_json(data: dict, path: str | Path) -> None:
