@@ -973,11 +973,14 @@ class VoxelWindow(ttk.Frame):
         ans=messagebox.askyesnocancel('3D','Сохранить изменения JSON?',parent=self)
         return False if ans is None else self.save() if ans else True
 
-    def dispose(self):
+    def destroy(self):
         self.cancel_camera_focus()
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)
             self._pending_draw=None
+        super().destroy()
+
+    def dispose(self):
         self.inspector.destroy()
         self.layer_card.destroy()
         self.destroy()
