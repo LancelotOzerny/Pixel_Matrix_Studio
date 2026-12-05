@@ -35,9 +35,18 @@ class WorkspaceMixin:
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0, sashwidth=9,
+        self.reference_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+                                              sashwidth=9, sashrelief='flat', opaqueresize=True)
+        self.reference_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        panes = tk.PanedWindow(self.reference_panes, orient='horizontal', bg=BG, bd=0, sashwidth=9,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
-        panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.reference_panes.add(panes, minsize=160, stretch='always')
+        self.sketch_external = tk.Frame(self.reference_panes, bg=BG)
+        self.external_sketch_handle = ttk.Label(self.sketch_external, text='⠿  Эскиз',
+                                                cursor='fleur', style='Muted.TLabel')
+        self.external_sketch_handle.pack(fill='x', padx=4, pady=3)
+        self._sketch_external_signature = None
+        self._sketch_layout_signature = None
         self.editor_panes = panes
         self._palette_mode = None
         self._palette_widths = {'2D': 200, '3D': 320}
@@ -57,8 +66,11 @@ class WorkspaceMixin:
         self.sketch_split.pack(fill='both', expand=True)
         self.palette_controls = ttk.Frame(self.sketch_split)
         self.sketch_area = ttk.Frame(self.sketch_split)
+        self.sketch_drag_handle = ttk.Label(self.sketch_area, text='⠿  Эскиз', cursor='fleur', style='Muted.TLabel')
+        self.sketch_drag_handle.pack(fill='x', padx=4, pady=3)
         self.sketch_split.add(self.palette_controls, stretch='always')
-        self.sketch_tabs = ttk.Notebook(self.sketch_split, style='Studio.TNotebook')
+        self.sketch_tabs = ttk.Notebook(self.sketch_split)
+        self.sketch_tabs.bind('<<NotebookTabChanged>>', self._raise_sketch_tab, add='+')
         self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
                                         style='Selected.Inspector.TButton', command=self._show_palette)
         self.palette_title.pack(side='left', padx=(0, 3))

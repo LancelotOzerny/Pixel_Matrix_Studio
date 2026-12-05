@@ -33,6 +33,9 @@ class DockingMixin:
         self._dock_drag = None
         self._dock_preview_job = None
         self._bind_dock_handle(self.sidebar_drag_handle, 'sidebar', self.editor_panes)
+        self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
+        self._bind_dock_handle(self.external_sketch_handle, 'sketch', self.reference_panes)
+        self.reference_panes.bind('<ButtonRelease-1>', self._remember_sketch_size, add='+')
         self._apply_workspace()
 
     def _bind_dock_handle(self, handle, panel, container):
@@ -48,7 +51,12 @@ class DockingMixin:
 
     def _start_dock_drag(self, event, panel, container):
         self._clear_dock_preview()
-        widget = self.palette_sidebar if panel == 'sidebar' else self.active_voxel.hierarchy_panel
+        if panel == 'sketch':
+            widget = self._sketch_host()
+        elif panel == 'sidebar':
+            widget = self.palette_sidebar
+        else:
+            widget = self.active_voxel.hierarchy_panel
         width = max(220, min(600, widget.winfo_width()))
         height = max(180, min(700, widget.winfo_height()))
         offset_x = max(12, min(width-12, event.x_root-widget.winfo_rootx()))
@@ -80,6 +88,8 @@ class DockingMixin:
         mode = '3D' if self.active_voxel else '2D'
         if panel == 'sidebar':
             dock_width, dock_height = layout['widths'][mode], layout['height']
+        elif panel == 'sketch':
+            dock_width, dock_height = layout['sketch_width'], layout['sketch_height']
         else:
             dock_width, dock_height = layout['hierarchy_width'], layout['hierarchy_height']
         minimum_center = (330 if mode == '3D' else 300) if panel == 'sidebar' else 160
@@ -142,6 +152,46 @@ class DockingMixin:
             preview.destroy()
             self._dock_preview = None
 
+    @staticmethod
+    def _inside(widget, x, y):
+        if not widget.winfo_ismapped():
+            return False
+        return (widget.winfo_rootx() <= x < widget.winfo_rootx()+widget.winfo_width()
+                and widget.winfo_rooty() <= y < widget.winfo_rooty()+widget.winfo_height())
+
+    def _relative_target(self, drag, x, y):
+        panel = drag[0]
+        if panel == 'sketch' and self._inside(self.palette_sidebar, x, y):
+            widget, target = self.palette_sidebar, 'sidebar'
+        elif (panel == 'sidebar' and self._workspace_layout['sketch_target'] == 'editor'
+              and self._shown_sketch is not None and self._inside(self.sketch_external, x, y)):
+            widget, target = self.sketch_external, 'sketch'
+        else:
+            return None
+        left, top = widget.winfo_rootx(), widget.winfo_rooty()
+        width, height = widget.winfo_width(), widget.winfo_height()
+        local_x, local_y = x-left, y-top
+        if 0 <= local_y < min(30, height//4):
+            return 'tab', target, (left, top, width, height)
+        distances = {'left': local_x/max(width,1), 'right': (width-local_x)/max(width,1),
+                     'top': local_y/max(height,1), 'bottom': (height-local_y)/max(height,1)}
+        position = min(distances, key=distances.get)
+        if distances[position] > .27:
+            return None
+        half_w, half_h = max(1, width//2), max(1, height//2)
+        rects = {'left': (left, top, half_w, height),
+                 'right': (left+half_w, top, width-half_w, height),
+                 'top': (left, top, width, half_h),
+                 'bottom': (left, top+half_h, width, height-half_h)}
+        return position, target, rects[position]
+
+    def _resolve_dock_drop(self, drag, x, y):
+        relative = self._relative_target(drag, x, y)
+        if relative is not None:
+            return relative
+        position = self._drop_position(drag[1], x, y)
+        return position, None, self._preview_geometry(drag, x, y, position)
+
     def _move_dock_drag(self, event):
         drag = self._dock_drag
         if drag is None:
@@ -150,9 +200,8 @@ class DockingMixin:
         if abs(event.x_root-x)+abs(event.y_root-y) < 12:
             self._clear_dock_preview()
             return
-        position = self._drop_position(container, event.x_root, event.y_root)
-        self._show_dock_preview(self._preview_geometry(drag, event.x_root, event.y_root, position),
-                                position)
+        position, _, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
+        self._show_dock_preview(rect, position)
 
     def _finish_dock_drag(self, event):
         drag = self._dock_drag
@@ -163,13 +212,14 @@ class DockingMixin:
         panel, container, x, y, *_ = drag
         if abs(event.x_root-x)+abs(event.y_root-y) < 12:
             return
-        position = self._drop_position(container, event.x_root, event.y_root)
-        if position == 'floating':
-            geometry = self._geometry_string(
-                self._preview_geometry(drag, event.x_root, event.y_root, position))
-            self.set_panel_position(panel, position, geometry=geometry)
+        position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
+        if target == 'sidebar':
+            self.set_sketch_position('sidebar', position)
+        elif target == 'sketch':
+            self._join_sidebar_to_sketch(position)
         else:
-            self.set_panel_position(panel, position)
+            geometry = self._geometry_string(rect) if position == 'floating' else None
+            self.set_panel_position(panel, position, geometry=geometry)
 
     def _float_panel(self, widget, key, title):
         # wm manage supports Tk Frame, not ttk.Frame. The live widget is
@@ -187,12 +237,13 @@ class DockingMixin:
         widget._dock_close_command = command
 
     def _capture_floating_geometry(self):
-        pairs = [('sidebar', self.palette_sidebar)]
+        pairs = [('sidebar', self.palette_sidebar), ('sketch', self.sketch_external)]
         voxel = self.active_voxel
         if voxel is not None:
             pairs.append(('hierarchy', voxel.hierarchy_panel))
         for key, widget in pairs:
-            if self._workspace_layout[key] == 'floating' and widget.winfo_toplevel() == widget:
+            position = self._workspace_layout['sketch_position' if key == 'sketch' else key]
+            if position == 'floating' and widget.winfo_toplevel() == widget:
                 self._workspace_layout['geometry'][key] = str(widget.tk.call('wm', 'geometry', widget._w))
 
     def _apply_workspace(self):
@@ -254,6 +305,9 @@ class DockingMixin:
             messagebox.showerror('Рабочее пространство', str(exc), parent=self)
 
     def set_panel_position(self, panel, position, *, geometry=None):
+        if panel == 'sketch':
+            self.set_sketch_position('editor', position, geometry=geometry)
+            return
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:
             raise ValueError('Unknown panel or position')
         self._capture_floating_geometry()
@@ -267,10 +321,60 @@ class DockingMixin:
                 self._apply_hierarchy(voxel)
         self._persist_workspace()
 
-    def toggle_sketch_tab(self):
-        self._workspace_layout['sketch_tabbed'] = not self._workspace_layout['sketch_tabbed']
+    def set_sketch_position(self, target, position, *, geometry=None):
+        if target not in ('sidebar', 'editor') or position not in (*POSITIONS, 'tab'):
+            raise ValueError('Unknown sketch position')
+        if position in ('floating', 'hidden'):
+            target = 'editor'
+        elif position == 'tab':
+            target = 'sidebar'
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        layout['sketch_target'], layout['sketch_position'] = target, position
+        layout['sketch_tabbed'] = position == 'tab'
+        if geometry is not None:
+            layout['geometry']['sketch'] = geometry
+            self._sketch_external_signature = None
+            self._sketch_layout_signature = None
         self._sync_sketch()
+        if position == 'tab':
+            self.sketch_tabs.select(self.sketch_area)
+            self._raise_sketch_tab()
         self._persist_workspace()
+
+    def _join_sidebar_to_sketch(self, position):
+        # Use the reference window as the new common host, then place the
+        # reference relative to the palette (the inverse of the drag).
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        old_position = layout['sketch_position']
+        if old_position == 'floating':
+            layout['geometry']['sidebar'] = layout['geometry'].get('sketch', '320x440+80+80')
+        layout['sidebar'] = old_position
+        layout['sketch_target'] = 'sidebar'
+        layout['sketch_position'] = {'left': 'right', 'right': 'left', 'top': 'bottom',
+                                     'bottom': 'top', 'tab': 'tab'}[position]
+        layout['sketch_tabbed'] = position == 'tab'
+        self._apply_workspace()
+        if position == 'tab':
+            self.sketch_tabs.select(self.palette_controls)
+            self._raise_sketch_tab()
+        self._persist_workspace()
+
+    def _remember_sketch_size(self, event):
+        position = self._workspace_layout['sketch_position']
+        if (self._workspace_layout['sketch_target'] == 'editor'
+                and position in ('left', 'right', 'top', 'bottom')
+                and self.reference_panes.identify(event.x, event.y)):
+            key = 'sketch_width' if position in ('left', 'right') else 'sketch_height'
+            self._workspace_layout[key] = (self.sketch_external.winfo_width() if key == 'sketch_width'
+                                          else self.sketch_external.winfo_height())
+            self._sketch_external_signature = (position, self._workspace_layout['sketch_width'],
+                                               self._workspace_layout['sketch_height'])
+            self._persist_workspace()
+
+    def toggle_sketch_tab(self):
+        self.set_sketch_position('sidebar', 'bottom' if self._workspace_layout['sketch_tabbed'] else 'tab')
 
     def toggle_tools(self):
         self._workspace_layout['tools'] = not self._workspace_layout['tools']
@@ -314,9 +418,11 @@ class DockingMixin:
                 command=lambda p=panel, v=visible: self.set_panel_position(p, 'hidden' if v else 'right'))
         panels.add_command(label=('Скрыть' if self._workspace_layout['tools'] else 'Показать') + ' инструменты',
                            command=self.toggle_tools)
-        if self._shown_sketch is not None:
-            panels.add_command(label='Эскиз: ' + ('отдельная панель' if self._workspace_layout['sketch_tabbed'] else 'вкладка'),
-                               command=self.toggle_sketch_tab)
+        sketch = self.sketch_panels.get(self.notebook.select())
+        if sketch is not None and sketch.sketch is not None:
+            visible = self._workspace_layout['sketch_position'] != 'hidden'
+            panels.add_command(label=('Скрыть ' if visible else 'Показать ') + 'эскиз',
+                               command=lambda: self.set_sketch_position('editor' if visible else 'sidebar', 'hidden' if visible else 'bottom'))
         panels.add_command(label='История (отдельное окно)', command=self.show_history)
         menu.add_cascade(label='Панели', menu=panels)
         spaces = self._popup_menu(menu)

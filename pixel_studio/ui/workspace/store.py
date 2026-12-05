@@ -7,7 +7,9 @@ from pixel_studio.projects.serialization import save_json
 POSITIONS = ('left', 'right', 'top', 'bottom', 'hidden', 'floating')
 DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
            'widths': {'2D': 200, '3D': 320}, 'height': 220, 'hierarchy_width': 220, 'hierarchy_height': 220,
-           'geometry': {}, 'sketch_tabbed': False}
+           'geometry': {}, 'sketch_tabbed': False,
+           'sketch_target': 'sidebar', 'sketch_position': 'bottom',
+           'sketch_width': 300, 'sketch_height': 260}
 
 def normalize(raw):
     raw = raw if isinstance(raw, dict) else {}
@@ -29,10 +31,25 @@ def normalize(raw):
             result[key] = max(120, min(1600, raw[key]))
     if type(raw.get('sketch_tabbed')) is bool:
         result['sketch_tabbed'] = raw['sketch_tabbed']
+    # Migrate the original sketch grouping preference.
+    if raw.get('sketch_target') in ('sidebar', 'editor'):
+        result['sketch_target'] = raw['sketch_target']
+    if raw.get('sketch_position') in (*POSITIONS, 'tab'):
+        result['sketch_position'] = raw['sketch_position']
+    elif result['sketch_tabbed']:
+        result['sketch_position'] = 'tab'
+    if result['sketch_position'] in ('floating', 'hidden'):
+        result['sketch_target'] = 'editor'
+    elif result['sketch_position'] == 'tab':
+        result['sketch_target'] = 'sidebar'
+    result['sketch_tabbed'] = result['sketch_position'] == 'tab'
+    for key in ('sketch_width', 'sketch_height'):
+        if type(raw.get(key)) is int:
+            result[key] = max(120, min(1600, raw[key]))
     geometry = raw.get('geometry')
     if isinstance(geometry, dict):
         import re
-        for key in ('sidebar', 'hierarchy'):
+        for key in ('sidebar', 'hierarchy', 'sketch'):
             value = geometry.get(key)
             if isinstance(value, str) and re.fullmatch(r'\d{2,4}x\d{2,4}[+-]\d{1,5}[+-]\d{1,5}', value):
                 result['geometry'][key] = value
