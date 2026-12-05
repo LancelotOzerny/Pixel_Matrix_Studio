@@ -3,15 +3,19 @@ import tkinter as tk
 from pathlib import Path
 
 from PIL import Image, ImageTk
+from pixel_studio.ui import theme
 
 from pixel_studio.ui.theme import PANEL, RAISED, HOVER, ACCENT, ACCENT_HOVER, BORDER, MUTED
 
 
-def load_tool_icon(path, size):
+def load_tool_icon(path, size, *, active=False, master=None):
     with Image.open(path) as source:
         image = source.convert('RGBA').resize((size, size), Image.Resampling.LANCZOS)
-    tone = image.convert('L').point(lambda value: round(150 + value * 100 / 255))
-    return ImageTk.PhotoImage(Image.merge('RGBA', (tone, tone, tone, image.getchannel('A'))))
+    if theme.CURRENT == 'light' and not active:
+        tone = image.convert('L').point(lambda value: round(25 + value * 65 / 255))
+    else:
+        tone = image.convert('L').point(lambda value: round(220 + value * 35 / 255) if active else round(150 + value * 100 / 255))
+    return ImageTk.PhotoImage(Image.merge('RGBA', (tone, tone, tone, image.getchannel('A'))), master=master)
 
 
 class ToolIconButton(tk.Canvas):
@@ -23,13 +27,21 @@ class ToolIconButton(tk.Canvas):
         super().__init__(master, width=self.SIZE, height=self.SIZE, bg=PANEL,
                          highlightthickness=0, borderwidth=0, cursor='hand2')
         # Source PNG files stay at their native size; only their on-panel presentation is scaled.
-        self.image = load_tool_icon(icon_path, 28)
+        self.icon_path = icon_path
+        self.image = load_tool_icon(icon_path, 28, master=self)
+        self.active_image = load_tool_icon(icon_path, 28, active=True, master=self)
         self.command = command
         self.active = False
         self._draw()
         self.bind('<ButtonRelease-1>', self._click)
         self.bind('<Enter>', lambda event: self._draw(hover=True))
         self.bind('<Leave>', lambda event: self._draw())
+
+    def refresh_theme(self):
+        self.image = load_tool_icon(self.icon_path, 28, master=self)
+        self.active_image = load_tool_icon(self.icon_path, 28, active=True, master=self)
+        self.configure(bg=PANEL)
+        self._draw()
 
     def set_active(self, active):
         self.active = active
@@ -48,7 +60,7 @@ class ToolIconButton(tk.Canvas):
             radius, edge, 1, edge, 1, edge - radius, 1, radius, 1, 1,
             smooth=True, splinesteps=12, fill=fill,
             outline=ACCENT_HOVER if self.active else BORDER, width=1)
-        self.create_image(self.SIZE // 2, self.SIZE // 2, image=self.image)
+        self.create_image(self.SIZE // 2, self.SIZE // 2, image=self.active_image if self.active else self.image)
 
 
 class FloatingToolPanel(tk.Canvas):
@@ -92,6 +104,12 @@ class FloatingToolPanel(tk.Canvas):
         self._target=None
         self._resize_binding=None
         self.place_forget()
+
+    def refresh_theme(self):
+        self.content.configure(bg=PANEL)
+        if self._target is not None and self._target.winfo_exists():
+            self.configure(bg=self._target.cget('bg'))
+        self._layout()
 
     def _layout(self, event=None):
         width = self.content.winfo_reqwidth() + 10
