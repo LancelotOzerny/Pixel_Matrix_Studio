@@ -207,6 +207,12 @@ class PixelViewport(tk.Frame):
         x0, y0 = self.canvas.coords(self._image_item)
         return math.floor((event.x - x0) / self._zoom), math.floor((event.y - y0) / self._zoom)
 
+    def destroy(self):
+        if self._refresh_id is not None:
+            self.after_cancel(self._refresh_id)
+            self._refresh_id = None
+        super().destroy()
+
     def refresh(self, deferred: bool = False):
         """Redraw mouse strokes at a stable cadence instead of for every raw event."""
         if self.editor is None:
