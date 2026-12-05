@@ -1,4 +1,4 @@
-"""Shared history window for the active 2D document or 3D object."""
+"""Shared history window for the active 2D document or 3D scene."""
 import tkinter as tk
 from tkinter import ttk
 
@@ -16,12 +16,14 @@ class HistoryPanel(tk.Toplevel):
         self.listbox.bind('<Return>', self.jump)
         ttk.Button(self, text='Перейти к выбранному состоянию', command=self.jump).pack(fill='x', padx=8, pady=(0,8))
         self._signature = None
+        self._refresh_job = None
+        self.protocol('WM_DELETE_WINDOW', self.destroy)
         self.refresh()
 
     def target(self):
         voxel = self.app.active_voxel
         if voxel is not None:
-            return voxel if voxel.selected_group is None and voxel.object_is_visible(voxel.active_object) else None
+            return voxel
         return self.app.viewport.editor
 
     def refresh(self):
@@ -39,7 +41,13 @@ class HistoryPanel(tk.Toplevel):
                 self.listbox.see(undo)
             else:
                 self.listbox.insert(tk.END, 'Нет доступной истории')
-        self.after(250, self.refresh)
+        self._refresh_job = self.after(250, self.refresh)
+
+    def destroy(self):
+        if self._refresh_job is not None:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
+        super().destroy()
 
     def jump(self, event=None):
         target = self.target()
