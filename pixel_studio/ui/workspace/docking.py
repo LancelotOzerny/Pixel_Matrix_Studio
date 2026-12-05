@@ -42,14 +42,17 @@ class DockingMixin:
 
     def _dock_context(self, event, panel):
         menu = self._popup_menu()
-        for position in POSITIONS:
-            menu.add_command(label=LABELS[position],
-                command=lambda p=position: self.set_panel_position(panel, p))
+        menu.add_command(label='Скрыть панель', command=lambda: self.set_panel_position(panel, 'hidden'))
         menu.tk_popup(event.x_root, event.y_root)
 
     def _start_dock_drag(self, event, panel, container):
-        self._dock_drag = (panel, container, event.x_root, event.y_root)
-        self._dock_hint = None
+        self._clear_dock_preview()
+        widget = self.palette_sidebar if panel == 'sidebar' else self.active_voxel.hierarchy_panel
+        width = max(220, min(600, widget.winfo_width()))
+        height = max(180, min(700, widget.winfo_height()))
+        offset_x = max(12, min(width-12, event.x_root-widget.winfo_rootx()))
+        self._dock_drag = (panel, container, event.x_root, event.y_root,
+                           width, height, offset_x)
 
     @staticmethod
     def _drop_position(container, x, y):
@@ -58,30 +61,99 @@ class DockingMixin:
         x, y = x-left, y-top
         if not (0 <= x < width and 0 <= y < height):
             return 'floating'
-        distances = {'left': x/max(width, 1), 'right': (width-x)/max(width, 1),
-                     'top': y/max(height, 1), 'bottom': (height-y)/max(height, 1)}
-        return min(distances, key=distances.get)
+        # Only the outer edge bands are docking targets, not the entire editor.
+        edge_x = min(110, width * .19)
+        edge_y = min(85, height * .19)
+        distances = {'left': x/max(edge_x, 1),
+                     'right': (width-x)/max(edge_x, 1),
+                     'top': y/max(edge_y, 1),
+                     'bottom': (height-y)/max(edge_y, 1)}
+        position = min(distances, key=distances.get)
+        return position if distances[position] <= 1 else 'floating'
+
+    def _preview_geometry(self, drag, x, y, position):
+        panel, container, _, _, width, height, offset_x = drag
+        left, top = container.winfo_rootx(), container.winfo_rooty()
+        cw, ch = container.winfo_width(), container.winfo_height()
+        layout = self._workspace_layout
+        mode = '3D' if self.active_voxel else '2D'
+        if panel == 'sidebar':
+            dock_width, dock_height = layout['widths'][mode], layout['height']
+        else:
+            dock_width, dock_height = layout['hierarchy_width'], layout['hierarchy_height']
+        minimum_center = (330 if mode == '3D' else 300) if panel == 'sidebar' else 160
+        dock_width = max(1, min(dock_width, cw-minimum_center-int(container.cget('sashwidth'))))
+        dock_height = max(1, min(dock_height, ch-160-int(container.cget('sashwidth'))))
+        if position == 'left':
+            return left, top, dock_width, ch
+        if position == 'right':
+            return left+cw-dock_width, top, dock_width, ch
+        if position == 'top':
+            return left, top, cw, dock_height
+        if position == 'bottom':
+            return left, top+ch-dock_height, cw, dock_height
+        return x-offset_x, y-14, width, height
+
+    @staticmethod
+    def _geometry_string(rect):
+        x, y, width, height = rect
+        # Tk's negative offsets are measured from the far screen edge, not
+        # absolute negative coordinates. Clamp this first implementation.
+        return f'{max(1,width)}x{max(1,height)}+{max(0,x)}+{max(0,y)}'
+
+    def _show_dock_preview(self, rect, position):
+        preview = getattr(self, '_dock_preview', None)
+        if preview is None:
+            preview = tk.Toplevel(self)
+            preview.withdraw()
+            preview.overrideredirect(True)
+            preview.configure(bg='#5599e8', highlightbackground='#b5d8ff',
+                              highlightthickness=2)
+            try:
+                preview.attributes('-alpha', .36)
+                preview.attributes('-topmost', True)
+            except tk.TclError:
+                pass
+            self._dock_preview = preview
+        preview.configure(bg='#5599e8' if position != 'floating' else '#8492a8')
+        preview.geometry(self._geometry_string(rect))
+        preview.deiconify()
+        preview.lift()
+
+    def _clear_dock_preview(self):
+        preview = getattr(self, '_dock_preview', None)
+        if preview is not None:
+            preview.destroy()
+            self._dock_preview = None
 
     def _move_dock_drag(self, event):
-        if self._dock_drag is None:
+        drag = self._dock_drag
+        if drag is None:
             return
-        panel, container, x, y = self._dock_drag
+        _, container, x, y, *_ = drag
+        if abs(event.x_root-x)+abs(event.y_root-y) < 12:
+            self._clear_dock_preview()
+            return
+        position = self._drop_position(container, event.x_root, event.y_root)
+        self._show_dock_preview(self._preview_geometry(drag, event.x_root, event.y_root, position),
+                                position)
+
+    def _finish_dock_drag(self, event):
+        drag = self._dock_drag
+        self._dock_drag = None
+        self._clear_dock_preview()
+        if drag is None:
+            return
+        panel, container, x, y, *_ = drag
         if abs(event.x_root-x)+abs(event.y_root-y) < 12:
             return
         position = self._drop_position(container, event.x_root, event.y_root)
-        if position != self._dock_hint:
-            self._dock_hint = position
-            status = self.active_voxel.status if self.active_voxel else self.status
-            status.set('Закрепить панель: ' + LABELS[position])
-
-    def _finish_dock_drag(self, event):
-        if self._dock_drag is None:
-            return
-        panel, container, x, y = self._dock_drag
-        self._dock_drag = None
-        if abs(event.x_root-x)+abs(event.y_root-y) >= 12:
-            self.set_panel_position(panel, self._drop_position(container, event.x_root, event.y_root))
-        self._dock_hint = None
+        if position == 'floating':
+            geometry = self._geometry_string(
+                self._preview_geometry(drag, event.x_root, event.y_root, position))
+            self.set_panel_position(panel, position, geometry=geometry)
+        else:
+            self.set_panel_position(panel, position)
 
     def _float_panel(self, widget, key, title):
         # wm manage supports Tk Frame, not ttk.Frame. The live widget is
@@ -165,11 +237,13 @@ class DockingMixin:
         except OSError as exc:
             messagebox.showerror('Рабочее пространство', str(exc), parent=self)
 
-    def set_panel_position(self, panel, position):
+    def set_panel_position(self, panel, position, *, geometry=None):
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:
             raise ValueError('Unknown panel or position')
         self._capture_floating_geometry()
         self._workspace_layout[panel] = position
+        if geometry is not None and position == 'floating':
+            self._workspace_layout['geometry'][panel] = geometry
         if panel == 'sidebar':
             self._apply_workspace()
         else:
@@ -217,12 +291,9 @@ class DockingMixin:
         panels = self._popup_menu(menu)
         for panel, title in (('sidebar', 'Палитра / свойства / эскиз'),
                              ('hierarchy', 'Иерархия 3D')):
-            submenu = self._popup_menu(panels)
-            for position in POSITIONS:
-                label = ('✓ ' if self._workspace_layout[panel] == position else '') + LABELS[position]
-                submenu.add_command(label=label,
-                    command=lambda p=panel, d=position: self.set_panel_position(p, d))
-            panels.add_cascade(label=title, menu=submenu)
+            visible = self._workspace_layout[panel] != 'hidden'
+            panels.add_command(label=('Скрыть ' if visible else 'Показать ') + title,
+                command=lambda p=panel, v=visible: self.set_panel_position(p, 'hidden' if v else 'right'))
         panels.add_command(label=('Скрыть' if self._workspace_layout['tools'] else 'Показать') + ' инструменты',
                            command=self.toggle_tools)
         panels.add_command(label='Эскиз: ' + ('отдельная панель' if self._workspace_layout['sketch_tabbed'] else 'вкладка'),
