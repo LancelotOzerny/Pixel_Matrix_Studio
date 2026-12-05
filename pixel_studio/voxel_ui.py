@@ -15,6 +15,7 @@ from .view_gizmo import ViewGizmo
 from .parser import save_json
 from .sketch import SKETCH_KEY
 from .history import record, step
+from .shortcuts import event_key, accepts_editor_shortcuts
 from .project_format import project_type, versioned
 from .theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
 from .palette import Tooltip, parse_hex_color, color_hex
@@ -80,8 +81,7 @@ class VoxelWindow(ttk.Frame):
         self.grid_step=tk.IntVar(master=self,value=1)
         self.grid_color='#343945'
         self.grid_plane=tk.StringVar(master=self,value='XY')
-        self.library_path=parent.settings_store.path.with_name('voxel_library.json')
-        self.library=self.load_library()
+        self.library=parent.resource_library.for_mode('3D')
         self.active_template=None
         self.template_voxels=None
         self._hover_key=None
@@ -906,11 +906,9 @@ class VoxelWindow(ttk.Frame):
         return result
 
     def dispatch_key(self,e):
-        if e.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
+        if not accepts_editor_shortcuts(e):
             return None
-        key=e.keysym.lower()
-        if sys.platform=='win32' and 65<=e.keycode<=90:
-            key=chr(e.keycode).lower()
+        key=event_key(e)
         if key == 'f2':
             return self.rename_scene_node()
         if key == 'tab':
@@ -1493,20 +1491,11 @@ class VoxelWindow(ttk.Frame):
         self.invalidate_model()
 
     def load_library(self):
-        try:
-            data=json.loads(self.library_path.read_text(encoding='utf-8'))
-            if isinstance(data,dict) and isinstance(data.get('colors'),list) and isinstance(data.get('templates'),dict):
-                return data
-        except (OSError,ValueError):
-            pass
-        return {'colors':[],'templates':{}}
+        return self.parent.resource_library.for_mode('3D')
 
     def save_library(self):
         try:
-            self.library_path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.library_path.with_suffix('.tmp')
-            temp.write_text(json.dumps(self.library,ensure_ascii=False,indent=2),encoding='utf-8')
-            temp.replace(self.library_path)
+            self.parent.resource_library.save()
         except OSError as exc:
             messagebox.showerror('Библиотека',str(exc),parent=self)
 
