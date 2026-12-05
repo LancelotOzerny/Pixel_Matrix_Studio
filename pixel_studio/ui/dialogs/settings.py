@@ -28,6 +28,19 @@ from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCE
 
 
 class SettingsMixin:
+    def change_theme(self, name):
+        if name == self.settings.theme:
+            return
+        settings = replace(self.settings, theme=name)
+        try:
+            self.settings_store.save(settings)
+        except OSError as exc:
+            messagebox.showerror(tr('dialogs.settings_save_error'), str(exc), parent=self)
+            return
+        self.settings = settings
+        apply_theme(self, name)
+        self._tab_changed()
+
     def change_language(self, code: str) -> None:
         selected = localization.set_language(code)
         self.settings = replace(self.settings, language=selected)
@@ -72,6 +85,7 @@ class SettingsMixin:
 
     def _create_setting_variables(self, window: tk.Toplevel) -> None:
         self.setting_values = {}
+        self._settings_theme = tk.StringVar(master=window, value=self.settings.theme)
         for field in all_fields():
             for index, key in enumerate(field.keys):
                 if key in self.setting_values:
@@ -203,6 +217,11 @@ class SettingsMixin:
         ttk.Label(content, text=tr(schema_category.title_key), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
         if category == 'hotkeys':
             ttk.Label(content, text=tr('settings.hotkeys_hint'), style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        if category == 'appearance':
+            theme_group = ttk.LabelFrame(content, text='Тема интерфейса', padding=10)
+            theme_group.pack(fill='x', pady=(0, 10))
+            for name, label in (('dark', 'Тёмная'), ('light', 'Светлая')):
+                ttk.Radiobutton(theme_group, text=label, value=name, variable=self._settings_theme).pack(side='left', padx=8)
         for schema_group in schema_category.groups:
             group = ttk.LabelFrame(content, text=tr(schema_group.title_key), padding=10)
             group.pack(fill='x', pady=(0, 10))
@@ -293,6 +312,7 @@ class SettingsMixin:
                 recent_files=self.settings.recent_files,
                 hotkeys={action: value.get() for action, value in self._settings_hotkeys.items()},
                 language=self.settings.language,
+                theme=self._settings_theme.get(),
                 values=self._configured_values_from_form(),
             )
         except ValueError:
@@ -305,6 +325,7 @@ class SettingsMixin:
             messagebox.showerror(tr('dialogs.settings_save_error'), str(exc), parent=self.settings_window or self)
             return
         self.settings = settings
+        apply_theme(self, settings.theme)
         self.checkerboard_enabled.set(settings.checkerboard_background)
         self._update_tooltips()
         for viewport in [self.empty_viewport, *(tab[1] for tab in self.tabs.values())]:
