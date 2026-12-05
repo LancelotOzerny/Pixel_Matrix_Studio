@@ -1,0 +1,357 @@
+"""MVP voxel workspace using Tk canvas and cached perspective projection."""
+import math
+from copy import deepcopy
+import json
+import sys
+from PIL import Image, ImageDraw, ImageOps, ImageTk
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
+from pathlib import Path
+from pixel_studio.voxel import VoxelMap, parse_voxels, surface_faces, export_obj
+from pixel_studio.voxel_edit import (pick_voxel, apply_model_tool, normalize_model, normalize_with_shift,
+                         model_data, make_template, stamp_template, template_placement,
+                         placement_valid, select_voxels, paste_voxels)
+from pixel_studio.view_gizmo import ViewGizmo
+from pixel_studio.parser import save_json
+from pixel_studio.sketch import SKETCH_KEY
+from pixel_studio.history import record, step
+from pixel_studio.shortcuts import event_key, accepts_editor_shortcuts
+from pixel_studio.project_format import project_type, versioned
+from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
+from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
+from types import SimpleNamespace
+
+TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
+from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
+
+EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
+
+class SceneMixin:
+    def object_is_visible(self, index):
+        if index is None:
+            return False
+        obj = self.scene_objects[index]
+        return self.group_is_visible(obj['group']) and obj.get('visible', True)
+
+    def toggle_scene_visibility(self, group, index=None):
+        self.record_scene_history()
+        if index is None:
+            self.group_visibility[group] = not self.group_visibility[group]
+        else:
+            obj = self.scene_objects[index]
+            obj['visible'] = not obj.get('visible', True)
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.dirty = True
+        self.parent.voxel_title(self)
+        self.invalidate_model()
+        self.redraw_hierarchy()
+
+    def store_scene_object(self):
+        if self.active_object is not None:
+            obj = self.scene_objects[self.active_object]
+            obj.update(size=self.size, voxels=self.voxels,
+                       offset=self.world_offset)
+
+    def activate_scene_object(self, index):
+        self.selected_group = None
+        if index == self.active_object:
+            self.redraw_hierarchy()
+            return
+        self.cancel_camera_focus()
+        old_offset = self.world_offset
+        self.store_scene_object()
+        obj = self.scene_objects[index]
+        self.active_object = index
+        self.size, self.voxels = obj['size'], obj['voxels']
+        self.world_offset = obj['offset']
+
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.layer.set('Все')
+        self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
+        self.invalidate_model()
+        self.redraw_hierarchy()
+
+    def create_scene_object(self, group):
+        self.record_scene_history()
+        if group is None:
+            group = self.add_scene_group('Окружение')
+        self.expanded_groups.add(group)
+        self.store_scene_object()
+        x = max((obj['offset'][0] + obj['size'][0]
+                 for obj in self.scene_objects), default=-1) + 1
+        voxels = VoxelMap()
+        voxels[0, 0, 0] = self.edit_color
+        self.group_visibility[group] = True
+        self.scene_objects.append(dict(name=f'Объект {len(self.scene_objects) + 1}',
+                                       group=group, size=(1, 1, 1), voxels=voxels,
+                                       offset=(x, 0, 0), undo=[], redo=[]))
+        self.activate_scene_object(len(self.scene_objects) - 1)
+        self.dirty = True
+        self.parent.voxel_title(self)
+
+    def add_scene_group(self, name, visible=True, parent=None):
+        self.group_names.append(name)
+        self.group_parents.append(parent)
+        self.group_visibility.append(visible)
+        index = len(self.group_names) - 1
+        self.expanded_groups.add(index)
+        return index
+
+    def select_scene_group(self, group):
+        self.store_scene_object()
+        self.selected_group = group
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.redraw_hierarchy()
+        self.schedule_draw()
+
+    def hierarchy_selection(self):
+        if self.selected_group is not None:
+            return ('group', self.selected_group)
+        if self.active_object is not None:
+            return ('object', self.active_object)
+        return None
+
+    def scene_node_snapshot(self):
+        self.store_scene_object()
+        selection = self.hierarchy_selection()
+        if selection is None:
+            return None
+        kind, index = selection
+        if kind == 'group':
+            descendants = self.group_descendants(index)
+            objects = [obj for obj in self.scene_objects if obj['group'] in descendants]
+            name = self.group_names[index]
+            visible = self.group_visibility[index]
+        else:
+            objects = [self.scene_objects[index]]
+            name = objects[0]['name']
+            visible = objects[0].get('visible', True)
+        copies = [deepcopy({k: v for k, v in obj.items() if k not in ('undo', 'redo')})
+                  for obj in objects]
+        groups = [] if kind == 'object' else [(g, self.group_names[g], self.group_visibility[g], self.group_parents[g]) for g in sorted(descendants)]
+        return dict(kind=kind, name=name, visible=visible, objects=copies, groups=groups,
+                    root=index if kind == 'group' else None)
+
+    def copy_scene_node(self):
+        snapshot = self.scene_node_snapshot()
+        if snapshot is not None:
+            self.parent.scene_clipboard = snapshot
+
+    def duplicate_scene_node(self):
+        snapshot = self.scene_node_snapshot()
+        if snapshot is not None:
+            self.insert_scene_node(snapshot)
+
+    def paste_scene_node(self):
+        snapshot = getattr(self.parent, 'scene_clipboard', None)
+        if snapshot is not None:
+            self.insert_scene_node(snapshot)
+
+    def insert_scene_node(self, snapshot):
+        self.record_scene_history()
+        self.store_scene_object()
+        objects = deepcopy(snapshot['objects'])
+        if snapshot['kind'] == 'group':
+            selection = self.hierarchy_selection()
+            parent = selection[1] if selection and selection[0] == 'group' else None
+            if selection and selection[0] == 'group' and snapshot['root'] == selection[1]:
+                parent = self.group_parents[parent]
+            group = self.add_scene_group(snapshot['name'] + ' — копия', snapshot['visible'], parent)
+            mapping = {snapshot['root']: group}
+            pending = [row for row in snapshot['groups'] if row[0] != snapshot['root']]
+            while pending:
+                for row in pending[:]:
+                    old, name, visible, old_parent = row
+                    if old_parent in mapping:
+                        mapping[old] = self.add_scene_group(name, visible, mapping[old_parent])
+                        pending.remove(row)
+        else:
+            selection = self.hierarchy_selection()
+            group = (selection[1] if selection and selection[0] == 'group' else
+                     self.scene_objects[selection[1]]['group'] if selection else
+                     self.add_scene_group('Окружение'))
+        for obj in objects:
+            obj.update(group=mapping[obj['group']] if snapshot['kind'] == 'group' else group,
+                       undo=[], redo=[])
+            if snapshot['kind'] == 'object':
+                obj['name'] += ' — копия'
+            self.scene_objects.append(obj)
+        self.expanded_groups.add(group)
+        if snapshot['kind'] == 'group':
+            self.select_scene_group(group)
+        elif objects:
+            self.activate_scene_object(len(self.scene_objects) - 1)
+        self.scene_structure_changed()
+
+    def delete_scene_node(self):
+        selection = self.hierarchy_selection()
+        if selection is None:
+            return
+        kind, index = selection
+        if not messagebox.askyesno('Иерархия', 'Удалить выбранный элемент?', parent=self):
+            return
+        self.record_scene_history()
+        self.store_scene_object()
+        active = self.scene_objects[self.active_object] if self.active_object is not None else None
+        if kind == 'group':
+            removed = self.group_descendants(index)
+            keep = [g for g in range(len(self.group_names)) if g not in removed]
+            mapping = {old: new for new, old in enumerate(keep)}
+            self.scene_objects = [obj for obj in self.scene_objects if obj['group'] not in removed]
+            for obj in self.scene_objects:
+                obj['group'] = mapping[obj['group']]
+            self.group_names = [self.group_names[g] for g in keep]
+            self.group_visibility = [self.group_visibility[g] for g in keep]
+            self.group_parents = [mapping.get(self.group_parents[g]) for g in keep]
+            expanded = {mapping[g] for g in self.expanded_groups if g in mapping}
+            self.expanded_groups.clear()
+            self.expanded_groups.update(expanded)
+        else:
+            del self.scene_objects[index]
+        self.active_object = None
+        self.selected_group = None
+        remaining = next((i for i, obj in enumerate(self.scene_objects) if obj is active), None)
+        if self.scene_objects:
+            self.activate_scene_object(remaining if remaining is not None else 0)
+        else:
+            self.size = (1, 1, 1)
+            self.voxels = VoxelMap()
+            self.world_offset = (0, 0, 0)
+            self.reset_view()
+        self.scene_structure_changed()
+
+    def scene_structure_changed(self):
+        self.selection.clear()
+        self.selected_cell = None
+        self.pointer = None
+        self.dirty = True
+        self.parent.voxel_title(self)
+        self.invalidate_model()
+        self.redraw_hierarchy()
+
+    def group_descendants(self, group):
+        result = {group}
+        pending = [group]
+        while pending:
+            parent = pending.pop()
+            for index, value in enumerate(self.group_parents):
+                if value == parent and index not in result:
+                    result.add(index)
+                    pending.append(index)
+        return result
+
+    def group_is_visible(self, group):
+        while group is not None:
+            if not self.group_visibility[group]:
+                return False
+            group = self.group_parents[group]
+        return True
+
+    def reparent_scene_node(self, source, target):
+        kind, index = source
+        if kind == 'group':
+            if target in self.group_descendants(index):
+                return
+            if self.group_parents[index] == target:
+                return
+            self.record_scene_history()
+            self.group_parents[index] = target
+        elif target is not None:
+            if self.scene_objects[index]['group'] == target:
+                return
+            self.record_scene_history()
+            self.scene_objects[index]['group'] = target
+        else:
+            return
+        if target is not None:
+            self.expanded_groups.add(target)
+        self.scene_structure_changed()
+
+    def create_scene_group(self, parent):
+        name = simpledialog.askstring('Иерархия', 'Название группы:', parent=self)
+        if name and name.strip():
+            self.record_scene_history()
+            self.select_scene_group(self.add_scene_group(name.strip(), parent=parent))
+            self.scene_structure_changed()
+
+    def scene_selection_bounds(self):
+        self.store_scene_object()
+        objects = [self.scene_objects[i] for i in self.selected_scene_indices()]
+        if not objects:
+            return None
+        low = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))
+        high = tuple(max(obj['offset'][i] + obj['size'][i] for obj in objects)
+                     for i in range(3))
+        return low, high
+
+    def selected_scene_indices(self):
+        if self.selected_group is not None:
+            groups = self.group_descendants(self.selected_group)
+            return [i for i, obj in enumerate(self.scene_objects) if obj['group'] in groups]
+        return [] if self.active_object is None else [self.active_object]
+
+    def move_scene_selection(self, delta):
+        self.cancel_camera_focus()
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if not indices:
+            return
+        if not any(delta):
+            return
+        if self.object_drag is None or not self._drag_history_recorded:
+            self.record_scene_history()
+            self._drag_history_recorded = self.object_drag is not None
+        for index in indices:
+            obj = self.scene_objects[index]
+            obj['offset'] = tuple(obj['offset'][i] + delta[i] for i in range(3))
+        if self.active_object in indices:
+            self.world_offset = self.scene_objects[self.active_object]['offset']
+            self.target = tuple(self.target[i] - delta[i] for i in range(3))
+        self.scene_structure_changed()
+
+    def rotate_scene_selection(self):
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if not indices:
+            return
+        self.record_scene_history()
+        origin = self.scene_objects[indices[0]]['offset']
+        for index in indices:
+            obj = self.scene_objects[index]
+            w, d, h = obj['size']
+            rotated = VoxelMap()
+            for (x, y, z), color in obj['voxels'].items():
+                cell = (d - 1 - y, x, z)
+                rotated[cell] = color
+                if (x, y, z) in obj['voxels'].heights:
+                    rotated.heights[cell] = obj['voxels'].heights[x, y, z]
+            x, y, z = obj['offset']
+            obj.update(size=(d, w, h), voxels=rotated,
+                       offset=(origin[0] - (y - origin[1]) - d + 1,
+                               origin[1] + x - origin[0], z), undo=[], redo=[])
+        if self.active_object is not None:
+            obj = self.scene_objects[self.active_object]
+            old_offset = self.world_offset
+            self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+            self.target = tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
+
+        self.scene_structure_changed()
+
+    def scene_geometry(self):
+        self.store_scene_object()
+        result = VoxelMap()
+        for obj in self.scene_objects:
+            for cell, color in obj['voxels'].items():
+                position = tuple(cell[i] + obj['offset'][i] for i in range(3))
+                result[position] = color
+                result.heights.pop(position, None)
+                if cell in obj['voxels'].heights:
+                    result.heights[position] = obj['voxels'].heights[cell]
+        return result
+
