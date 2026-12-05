@@ -30,12 +30,13 @@ from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_H
 from .ui.menus.main_menu import MenuMixin
 from .ui.dialogs.settings import SettingsMixin
 from .ui.workspace.layout import WorkspaceMixin
+from .ui.workspace.docking import DockingMixin
 from .ui.panels.sketch_controller import SketchMixin
 from .projects.manager import ProjectMixin
 from .editors.pixel.controller import PixelControllerMixin
 from .core.commands import CommandMixin
 
-class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
+class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         apply_theme(self)
@@ -65,6 +66,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, SketchMixin, Proj
         self._make_menu()
         self._make_ui()
         self._make_settings_ui()
+        self._init_workspace()
         self.protocol("WM_DELETE_WINDOW", self.request_exit)
         self.file_drop_target = FileDropTarget(self.workspace, self._open_dropped_files)
 
