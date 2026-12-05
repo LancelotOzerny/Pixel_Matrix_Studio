@@ -42,7 +42,7 @@ def _recolor_native(root, old, new):
                        'selectbackground', 'selectforeground', 'insertbackground',
                        'disabledforeground'):
             try:
-                value = widget.cget(option)
+                value = str(widget.cget(option))
                 if value in mapping:
                     widget.configure(**{option: mapping[value]})
             except (tk.TclError, KeyError):
@@ -52,7 +52,7 @@ def _recolor_native(root, old, new):
             for index in range((end if end is not None else -1)+1):
                 for option in ('background', 'foreground', 'activebackground', 'activeforeground'):
                     try:
-                        value = widget.entrycget(index, option)
+                        value = str(widget.entrycget(index, option))
                         if value in mapping:
                             widget.entryconfigure(index, **{option: mapping[value]})
                     except tk.TclError:
