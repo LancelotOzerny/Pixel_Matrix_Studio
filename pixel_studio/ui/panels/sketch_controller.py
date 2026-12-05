@@ -80,17 +80,25 @@ class SketchMixin:
         panel = self.sketch_panels.get(self.notebook.select())
         if panel is not None and panel.sketch is None:
             panel = None
-        if panel is not self._shown_sketch:
-            previous = self._shown_sketch
-            self._shown_sketch = panel
+        previous = self._shown_sketch
+        tabbed = bool(getattr(self, '_workspace_layout', {}).get('sketch_tabbed')) and panel is not None
+        if previous is not panel or getattr(self, '_sketch_tabbed_active', False) != tabbed:
             if previous is not None:
                 previous.pack_forget()
-            if previous is None and panel is not None:
-                self.sketch_split.paneconfigure(self.palette_controls, stretch='never')
-                self.sketch_split.add(self.sketch_area, minsize=56, stretch='always')
-            elif panel is None:
-                self.sketch_split.forget(self.sketch_area)
-                self.sketch_split.paneconfigure(self.palette_controls, stretch='always')
+            for tab in self.sketch_tabs.tabs():
+                self.sketch_tabs.forget(tab)
+            for pane in self.sketch_split.panes():
+                self.sketch_split.forget(pane)
+            self._shown_sketch = panel
+            self._sketch_tabbed_active = tabbed
+            if tabbed:
+                self.sketch_split.add(self.sketch_tabs, stretch='always')
+                self.sketch_tabs.add(self.palette_controls, text='Палитра / свойства')
+                self.sketch_tabs.add(self.sketch_area, text='Эскиз')
+            else:
+                self.sketch_split.add(self.palette_controls, stretch='never' if panel else 'always')
+                if panel is not None:
+                    self.sketch_split.add(self.sketch_area, minsize=56, stretch='always')
             if panel is not None:
                 panel.pack(fill='both', expand=True)
             self._schedule_sketch_height_limit()
@@ -107,14 +115,15 @@ class SketchMixin:
                                (self.palette_panel.grid_canvas, colors_height)):
             if int(widget.cget('height')) != height:
                 widget.configure(height=height)
-        if has_sketch:
+        if has_sketch and not getattr(self, '_sketch_tabbed_active', False):
             self.update_idletasks()
             minimum = self.palette_controls.winfo_reqheight()
             self.sketch_split.paneconfigure(self.palette_controls, minsize=minimum)
             chrome = self.winfo_height() - self.sketch_split.winfo_height()
             self.minsize(650, max(400, chrome + minimum + 65))
         else:
-            self.sketch_split.paneconfigure(self.palette_controls, minsize=0)
+            if str(self.palette_controls) in self.sketch_split.panes():
+                self.sketch_split.paneconfigure(self.palette_controls, minsize=0)
             self.minsize(650, 400)
         self._sketch_height_adjustment = None
 
