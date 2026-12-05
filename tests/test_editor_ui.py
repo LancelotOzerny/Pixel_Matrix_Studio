@@ -241,8 +241,8 @@ class EditorUITests(unittest.TestCase):
 
     def test_ctrl_n_opens_create_dialog(self):
         with patch.object(self.app, 'create_document') as create_document:
-            event = SimpleNamespace(keycode=78, state=4)
-            self.assertEqual(self.app._physical_shortcut(event), 'break')
+            event = SimpleNamespace(widget=self.view.canvas, keysym='n', keycode=78, state=4)
+            self.assertEqual(self.app._hotkey_pressed(event), 'break')
         create_document.assert_called_once()
 
     def test_resize_and_duplicate_document(self):
@@ -263,10 +263,13 @@ class EditorUITests(unittest.TestCase):
         window = self.app.settings_window
         self.assertIsNotNone(window)
         self.assertNotEqual(str(window), str(self.app))
+        # X11/Wayland window managers may adjust requested positions for
+        # decorations and work areas. Verify approximate centering, not pixels.
+        tolerance = 64 if sys.platform.startswith('linux') else 1
         self.assertAlmostEqual(window.winfo_rootx() + window.winfo_width() / 2,
-                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=1)
+                               self.app.winfo_rootx() + self.app.winfo_width() / 2, delta=tolerance)
         self.assertAlmostEqual(window.winfo_rooty() + window.winfo_height() / 2,
-                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=1)
+                               self.app.winfo_rooty() + self.app.winfo_height() / 2, delta=tolerance)
         self.assertTrue(self.app.editor_frame.winfo_ismapped())
         self.assertIn('appearance', self.app._settings_category_buttons)
         self.app.setting_values['background_color'].set('#20222E')
@@ -505,6 +508,34 @@ class EditorUITests(unittest.TestCase):
         self.app._limit_palette_width()
         self.app.update_idletasks()
         self.assertLessEqual(self.app.palette_panel.winfo_width(), 305)
+
+
+    def test_shared_history_window_and_scene_undo(self):
+        self.drag((0, 0), (1, 0))
+        self.app.show_history()
+        self.app.history_window.refresh()
+        self.assertEqual(self.app.history_window.listbox.size(), 2)
+        self.app.history_window.listbox.selection_clear(0, tk.END)
+        self.app.history_window.listbox.selection_set(0)
+        self.app.history_window.jump()
+        self.assertFalse(self.view.editor.dirty)
+        self.app.history_window.destroy()
+
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        before = len(voxel.scene_objects)
+        voxel.create_scene_object(0)
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        self.app.history_action('undo')
+        self.assertEqual(len(voxel.scene_objects), before)
+        self.app.history_action('redo')
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        old = voxel.world_offset
+        voxel.move_scene_selection((1, 0, 0))
+        self.app.history_action('undo')
+        self.assertEqual(voxel.world_offset, old)
+        self.assertFalse(self.errors)
 
 
 if __name__ == '__main__':

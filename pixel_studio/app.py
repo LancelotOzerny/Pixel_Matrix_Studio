@@ -15,6 +15,10 @@ from .file_drop import FileDropTarget
 from .model import PixelDocument
 from .notebook import ClosableNotebook
 from .parser import PixelFormatError, load_document, save_document
+from .project_format import project_type
+from .library import ResourceLibrary
+from .history_panel import HistoryPanel
+from .shortcuts import canonical, event_binding, event_key, accepts_editor_shortcuts
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
 from .settings_schema import FieldType, all_fields, categories
@@ -40,6 +44,8 @@ class PixelStudioApp(tk.Tk):
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))
+        self.history_window = None
         localization.reload()
         localization.set_language(self.settings.language)
         if self.settings.language != localization.language_code:
@@ -89,8 +95,8 @@ class PixelStudioApp(tk.Tk):
                   background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
         ttk.Label(brand, text=tr('app.title'), style='Title.TLabel').pack(side='left')
         self.file_menu = self._popup_menu()
-        self.recent_menu = self._popup_menu()
-        self.export_menu = self._popup_menu()
+        self.recent_menu = self._popup_menu(self.file_menu)
+        self.export_menu = self._popup_menu(self.file_menu)
         self.export_menu.add_command(label='PNG', command=self.export_png)
         self.file_menu_button = ttk.Button(self.header, text=tr('menu.file') + '  ▾', style='Toolbar.TButton',
                                            command=self._show_file_menu)
@@ -106,6 +112,7 @@ class PixelStudioApp(tk.Tk):
                                  (tr('image.duplicate'), self.duplicate_document)]),
             (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
                      (tr('sketch.open'), self.open_sketch),
+                      ('История', self.show_history),
                      (None, None),
                      (tr('menu.zoom_in'), lambda: self.viewport.zoom_in()),
                      (tr('menu.zoom_out'), lambda: self.viewport.zoom_out()),
@@ -126,7 +133,7 @@ class PixelStudioApp(tk.Tk):
                 else:
                     menu.add_command(label=label, command=action)
             if title == tr('menu.view'):
-                language_menu = self._popup_menu()
+                language_menu = self._popup_menu(menu)
                 self.language_code = tk.StringVar(value=localization.language_code)
                 for code, name in localization.available_languages().items():
                     language_menu.add_radiobutton(label=name, value=code, variable=self.language_code,
@@ -145,25 +152,7 @@ class PixelStudioApp(tk.Tk):
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
-        self.bind_all('<Control-o>', lambda event: self.load_file())
-        self.bind_all('<Control-n>', lambda event: self.open_voxel_mode() if self.active_voxel else self.create_document())
-        self.bind_all('<Control-w>', lambda event: self.close_tab())
-        for sequence, action in {
-            '<Control-s>': self.save_file,
-            '<Control-Shift-S>': lambda: self.save_file(save_as=True),
-            '<Control-z>': lambda: self.history_action('undo'),
-            '<Control-y>': lambda: self.history_action('redo'),
-            '<Control-Shift-Z>': lambda: self.history_action('redo'),
-            '<Control-d>': lambda: self.viewport.finish(),
-            '<Control-c>': lambda: self.selection_action('copy'),
-            '<Control-x>': lambda: self.selection_action('cut'),
-            '<Control-v>': lambda: self.selection_action('paste'),
-            '<Return>': lambda: self.viewport.finish(),
-            '<Escape>': lambda: self.viewport.finish(cancel=True),
-        }.items():
-            self.bind(sequence, lambda event, action=action: self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action))
-        self.bind('<KeyPress>', self._physical_shortcut)
-        self.bind('<KeyPress>', self._hotkey_pressed, add='+')
+        self.bind('<KeyPress>', self._hotkey_pressed)
 
     def show_mode_menu(self,button,menu,index):
         voxel=self.active_voxel
@@ -178,7 +167,7 @@ class PixelStudioApp(tk.Tk):
             [('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
             [(tr('menu.zoom_in'),lambda:voxel.scale(1.12)),(tr('menu.zoom_out'),lambda:voxel.scale(1/1.12)),
              (tr('menu.fit'),voxel.reset_view),(tr('menu.center'),voxel.reset_view),
-             ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch)]
+             ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch),('История',self.show_history)]
         ]
         for label,action in groups[index]:
             current.add_command(label=label,command=action)
@@ -230,8 +219,8 @@ class PixelStudioApp(tk.Tk):
         if path:
             self.open_voxel_mode(path)
 
-    def _popup_menu(self):
-        return tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
+    def _popup_menu(self, parent=None):
+        return tk.Menu(parent if parent is not None else self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
                        activeforeground='#ffffff', bd=1, relief='flat', font=('Segoe UI', 10))
 
     def change_language(self, code: str) -> None:
@@ -264,7 +253,7 @@ class PixelStudioApp(tk.Tk):
         self.file_menu.add_command(label=tr('menu.open'), command=self.load_file)
         self.file_menu.add_cascade(label=tr('menu.recent'), menu=self.recent_menu)
         for mode,create,load in [('2D',self.create_document,self.load_file),('3D',self.open_voxel_mode,self.load_voxel_file)]:
-            submenu=self._popup_menu()
+            submenu=self._popup_menu(self.file_menu)
             submenu.add_command(label='Создать проект',command=create)
             submenu.add_command(label='Открыть JSON',command=load)
             self.file_menu.add_cascade(label=mode,menu=submenu)
@@ -375,54 +364,41 @@ class PixelStudioApp(tk.Tk):
             label = f'{path.name} — {path.parent}'
             self.recent_menu.add_command(label=label, command=lambda path=path: self.open_recent(path))
 
-    def _physical_shortcut(self, event):
-        if self.active_voxel:
-            return None
-        # Windows virtual key codes remain stable under Russian keyboard layouts.
-        if sys.platform != 'win32' or not event.state & 4:
-            return None
-        shift = bool(event.state & 1)
-        actions = {
-            83: lambda: self.save_file(save_as=shift),
-            90: lambda: self.history_action('redo' if shift else 'undo'),
-            89: lambda: self.history_action('redo'),
-            68: lambda: self.viewport.finish(),
-            79: self.load_file,
-            78: self.create_document,
-            87: self.close_tab,
-            67: lambda: self.selection_action('copy'),
-            88: lambda: self.selection_action('cut'),
-            86: lambda: self.selection_action('paste'),
-        }
-        action = actions.get(event.keycode)
-        if action:
-            return self._shortcut(action)
-        return None
-
     @staticmethod
     def _canonical_hotkey(value: str) -> str:
-        return value.replace(' ', '').upper().replace('CONTROL+', 'CTRL+')
+        return canonical(value)
 
     def _event_hotkey(self, event) -> str:
-        if sys.platform == 'win32' and 65 <= event.keycode <= 90:
-            key = chr(event.keycode)
-        elif sys.platform == 'win32' and event.keycode == 187:
-            key = '+'
-        elif sys.platform == 'win32' and event.keycode == 189:
-            key = '-'
-        else:
-            key = event.keysym.upper()
-        if key in ('PLUS', 'EQUAL'):
-            key = '+'
-        elif key == 'MINUS':
-            key = '-'
-        return ('CTRL+' if event.state & 4 else '') + key
+        return event_binding(event)
 
     def _hotkey_pressed(self, event):
-        if self.active_voxel:
-            return self.active_voxel.dispatch_key(event)
-        if event.widget.winfo_class() in {'Entry', 'TEntry', 'Spinbox', 'TSpinbox'}:
+        if not accepts_editor_shortcuts(event):
             return None
+        key = event_key(event)
+        voxel = self.active_voxel
+        if event.state & 4:
+            shift = bool(event.state & 1)
+            common = {
+                's': lambda: self.save_file(save_as=shift),
+                'z': lambda: self.history_action('redo' if shift else 'undo'),
+                'y': lambda: self.history_action('redo'),
+                'o': self.load_file,
+                'n': self.open_voxel_mode if voxel else self.create_document,
+                'w': self.close_tab,
+            }
+            if key in common:
+                return self._shortcut(common[key])
+        if voxel is not None:
+            return voxel.dispatch_key(event)
+        if event.state & 4:
+            actions = {'d': lambda: self.viewport.finish(),
+                       'c': lambda: self.selection_action('copy'),
+                       'x': lambda: self.selection_action('cut'),
+                       'v': lambda: self.selection_action('paste')}
+            if key in actions:
+                return self._shortcut(actions[key])
+        elif key in ('return', 'escape'):
+            return self._shortcut(lambda: self.viewport.finish(cancel=key == 'escape'))
         hotkey = self._event_hotkey(event)
         for action, binding in self.settings.hotkeys.items():
             if binding and self._canonical_hotkey(binding) == hotkey:
@@ -794,9 +770,6 @@ class PixelStudioApp(tk.Tk):
         window.minsize(620, 380)
         window.transient(self)
         window.protocol('WM_DELETE_WINDOW', self._close_settings)
-        window.update_idletasks()
-        self._center_settings_window()
-
         self._create_setting_variables(window)
 
         main = ttk.Frame(window)
@@ -848,6 +821,8 @@ class PixelStudioApp(tk.Tk):
         ttk.Button(footer, text=tr('settings.cancel'), command=self._close_settings).pack(side='right')
         ttk.Button(footer, text=tr('settings.save'), style='Accent.TButton', command=self.save_settings).pack(side='right', padx=(0, 8))
         self._show_settings_category(category)
+        window.update_idletasks()
+        self._center_settings_window()
 
     def _center_settings_window(self) -> None:
         window = self.settings_window
@@ -1237,7 +1212,7 @@ class PixelStudioApp(tk.Tk):
         try:
             path = Path(path).resolve()
             raw=json.loads(path.read_text(encoding='utf-8-sig'))
-            if isinstance(raw,dict) and (raw.get('mode')=='voxel' or ('layers' in raw and isinstance(raw.get('size'),list) and len(raw['size'])==3)):
+            if project_type(raw) == '3D':
                 self.open_voxel_mode(path, raw)
                 return
             for tab_id, (opened_document, _) in self.tabs.items():
@@ -1410,7 +1385,17 @@ class PixelStudioApp(tk.Tk):
         if self.viewport is viewport:
             self._tab_changed()
 
+    def show_history(self):
+        if self.history_window is None or not self.history_window.winfo_exists():
+            self.history_window = HistoryPanel(self)
+        else:
+            self.history_window.lift()
+
     def history_action(self, action):
+        voxel = self.active_voxel
+        if voxel is not None:
+            voxel.history(action == 'redo')
+            return
         viewport = self.viewport
         if viewport.editor is not None:
             getattr(viewport.editor, action)()

@@ -5,6 +5,7 @@ from pathlib import Path
 from .localization import tr
 
 from .model import PixelDocument
+from .project_format import project_type, versioned
 
 
 class PixelFormatError(ValueError):
@@ -39,6 +40,12 @@ def load_document(path: str | Path) -> PixelDocument:
 
     if not isinstance(data, dict):
         raise PixelFormatError(tr("parser.root"))
+    try:
+        kind = project_type(data)
+    except ValueError as exc:
+        raise PixelFormatError(str(exc)) from exc
+    if kind != "2D":
+        raise PixelFormatError("Expected 2D project")
     width, height = data.get("width"), data.get("height")
     if type(width) is not int or type(height) is not int or not (1 <= width <= 4096) or not (1 <= height <= 4096):
         raise PixelFormatError(tr("parser.dimensions"))
@@ -90,7 +97,7 @@ def document_data(document: PixelDocument) -> dict:
 
 
 def save_document(document: PixelDocument, path: str | Path) -> None:
-    save_json(document_data(document), path)
+    save_json(versioned(document_data(document), '2D'), path)
 
 
 def save_json(data: dict, path: str | Path) -> None:

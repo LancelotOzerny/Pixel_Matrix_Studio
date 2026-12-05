@@ -13,6 +13,10 @@ from .voxel_edit import (pick_voxel, apply_model_tool, normalize_model, normaliz
                          placement_valid, select_voxels, paste_voxels)
 from .view_gizmo import ViewGizmo
 from .parser import save_json
+from .sketch import SKETCH_KEY
+from .history import record, step
+from .shortcuts import event_key, accepts_editor_shortcuts
+from .project_format import project_type, versioned
 from .theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
 from .palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
@@ -35,6 +39,7 @@ class VoxelWindow(ttk.Frame):
         self.group_parents = [None, None]
         self.scene_mode = tk.StringVar(master=self, value='Обычный режим')
         self.object_drag = None
+        self._drag_history_recorded = False
         self._focus_job = None
         self._move_axes = []
         self.selected_group = None
@@ -77,8 +82,7 @@ class VoxelWindow(ttk.Frame):
         self.grid_step=tk.IntVar(master=self,value=1)
         self.grid_color='#343945'
         self.grid_plane=tk.StringVar(master=self,value='XY')
-        self.library_path=parent.settings_store.path.with_name('voxel_library.json')
-        self.library=self.load_library()
+        self.library=parent.resource_library.for_mode('3D')
         self.active_template=None
         self.template_voxels=None
         self._hover_key=None
@@ -167,6 +171,7 @@ class VoxelWindow(ttk.Frame):
 
         self.stroke_seen=set()
         self.stroke_active=False
+        self._stroke_recorded=False
         self.world_offset=(0,0,0)
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
@@ -318,6 +323,9 @@ class VoxelWindow(ttk.Frame):
             entry.destroy()
             if commit and name:
                 kind, index = node
+                previous = self.group_names[index] if kind == 'group' else self.scene_objects[index]['name']
+                if previous != name:
+                    self.record_scene_history()
                 if kind == 'group':
                     self.group_names[index] = name
                 else:
@@ -469,6 +477,7 @@ class VoxelWindow(ttk.Frame):
         return self.group_is_visible(obj['group']) and obj.get('visible', True)
 
     def toggle_scene_visibility(self, group, index=None):
+        self.record_scene_history()
         if index is None:
             self.group_visibility[group] = not self.group_visibility[group]
         else:
@@ -486,7 +495,7 @@ class VoxelWindow(ttk.Frame):
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
             obj.update(size=self.size, voxels=self.voxels,
-                       offset=self.world_offset, undo=self.undo_stack, redo=self.redo_stack)
+                       offset=self.world_offset)
 
     def activate_scene_object(self, index):
         self.selected_group = None
@@ -500,7 +509,7 @@ class VoxelWindow(ttk.Frame):
         self.active_object = index
         self.size, self.voxels = obj['size'], obj['voxels']
         self.world_offset = obj['offset']
-        self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
+
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None
@@ -510,6 +519,7 @@ class VoxelWindow(ttk.Frame):
         self.redraw_hierarchy()
 
     def create_scene_object(self, group):
+        self.record_scene_history()
         if group is None:
             group = self.add_scene_group('Окружение')
         self.expanded_groups.add(group)
@@ -587,6 +597,7 @@ class VoxelWindow(ttk.Frame):
             self.insert_scene_node(snapshot)
 
     def insert_scene_node(self, snapshot):
+        self.record_scene_history()
         self.store_scene_object()
         objects = deepcopy(snapshot['objects'])
         if snapshot['kind'] == 'group':
@@ -628,6 +639,7 @@ class VoxelWindow(ttk.Frame):
         kind, index = selection
         if not messagebox.askyesno('Иерархия', 'Удалить выбранный элемент?', parent=self):
             return
+        self.record_scene_history()
         self.store_scene_object()
         active = self.scene_objects[self.active_object] if self.active_object is not None else None
         if kind == 'group':
@@ -654,7 +666,6 @@ class VoxelWindow(ttk.Frame):
             self.size = (1, 1, 1)
             self.voxels = VoxelMap()
             self.world_offset = (0, 0, 0)
-            self.undo_stack, self.redo_stack = [], []
             self.reset_view()
         self.scene_structure_changed()
 
@@ -690,8 +701,14 @@ class VoxelWindow(ttk.Frame):
         if kind == 'group':
             if target in self.group_descendants(index):
                 return
+            if self.group_parents[index] == target:
+                return
+            self.record_scene_history()
             self.group_parents[index] = target
         elif target is not None:
+            if self.scene_objects[index]['group'] == target:
+                return
+            self.record_scene_history()
             self.scene_objects[index]['group'] = target
         else:
             return
@@ -702,6 +719,7 @@ class VoxelWindow(ttk.Frame):
     def create_scene_group(self, parent):
         name = simpledialog.askstring('Иерархия', 'Название группы:', parent=self)
         if name and name.strip():
+            self.record_scene_history()
             self.select_scene_group(self.add_scene_group(name.strip(), parent=parent))
             self.scene_structure_changed()
 
@@ -828,6 +846,11 @@ class VoxelWindow(ttk.Frame):
         indices = self.selected_scene_indices()
         if not indices:
             return
+        if not any(delta):
+            return
+        if self.object_drag is None or not self._drag_history_recorded:
+            self.record_scene_history()
+            self._drag_history_recorded = self.object_drag is not None
         for index in indices:
             obj = self.scene_objects[index]
             obj['offset'] = tuple(obj['offset'][i] + delta[i] for i in range(3))
@@ -841,6 +864,7 @@ class VoxelWindow(ttk.Frame):
         indices = self.selected_scene_indices()
         if not indices:
             return
+        self.record_scene_history()
         origin = self.scene_objects[indices[0]]['offset']
         for index in indices:
             obj = self.scene_objects[index]
@@ -860,7 +884,7 @@ class VoxelWindow(ttk.Frame):
             old_offset = self.world_offset
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
             self.target = tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
-            self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
+
         self.scene_structure_changed()
 
     def pick_scene_object(self, x, y):
@@ -902,11 +926,9 @@ class VoxelWindow(ttk.Frame):
         return result
 
     def dispatch_key(self,e):
-        if e.widget.winfo_class() in ('Entry','TEntry','TCombobox','Text','Spinbox'):
+        if not accepts_editor_shortcuts(e):
             return None
-        key=e.keysym.lower()
-        if sys.platform=='win32' and 65<=e.keycode<=90:
-            key=chr(e.keycode).lower()
+        key=event_key(e)
         if key == 'f2':
             return self.rename_scene_node()
         if key == 'tab':
@@ -951,11 +973,14 @@ class VoxelWindow(ttk.Frame):
         ans=messagebox.askyesnocancel('3D','Сохранить изменения JSON?',parent=self)
         return False if ans is None else self.save() if ans else True
 
-    def dispose(self):
+    def destroy(self):
         self.cancel_camera_focus()
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)
             self._pending_draw=None
+        super().destroy()
+
+    def dispose(self):
         self.inspector.destroy()
         self.layer_card.destroy()
         self.destroy()
@@ -964,9 +989,12 @@ class VoxelWindow(ttk.Frame):
         self.parent._add_recent_file(Path(path))
 
     def set_text(self,raw):
-        size,vox=parse_voxels(raw)
-        self.size,self.voxels=normalize_model(vox)
         data = raw if isinstance(raw, dict) else json.loads(raw)
+        if project_type(data) != '3D':
+            raise ValueError('Expected 3D project')
+        size,vox=parse_voxels(data)
+        self.size,self.voxels=normalize_model(vox)
+        self._project_metadata = deepcopy(data)
         names = data.get('group_names', ['Окружение', 'Персонажи'])
         if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
             raise ValueError('Некорректные группы')
@@ -1010,7 +1038,7 @@ class VoxelWindow(ttk.Frame):
         obj = objects[0] if objects else dict(size=(1, 1, 1), voxels=VoxelMap(),
                                                offset=(0, 0, 0), undo=[], redo=[])
         self.size, self.voxels = obj['size'], obj['voxels']
-        self.undo_stack, self.redo_stack = obj['undo'], obj['redo']
+
         self.dirty=False
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -1044,7 +1072,8 @@ class VoxelWindow(ttk.Frame):
             path=Path(destination)
         try:
             self.store_scene_object()
-            data = model_data(self.size, self.voxels)
+            data = {**getattr(self, '_project_metadata', {}), **model_data(self.size, self.voxels)}
+            data = versioned(data, '3D')
             data['group_names'] = self.group_names.copy()
             data['group_parents'] = self.group_parents.copy()
             data['group_visibility'] = self.group_visibility.copy()
@@ -1054,6 +1083,7 @@ class VoxelWindow(ttk.Frame):
                      model=model_data(obj['size'], obj['voxels']))
                 for obj in self.scene_objects
             ]
+            data.pop(SKETCH_KEY, None)
             self.parent.add_sketch_data(str(self), data)
             save_json(data, path)
         except (OSError,ValueError) as e:
@@ -1111,6 +1141,7 @@ class VoxelWindow(ttk.Frame):
     def left_press(self,e):
         self.cancel_camera_focus()
         if not self.is_edit_mode():
+            self._drag_history_recorded = False
             self.object_drag = self.begin_axis_drag(e.x, e.y)
             if self.object_drag is None:
                 hit = self.pick_scene_object(e.x, e.y)
@@ -1128,6 +1159,7 @@ class VoxelWindow(ttk.Frame):
             self.begin_selection(e)
         else:
             self.stroke_seen.clear()
+            self._stroke_recorded=False
             self.stroke_active=tool in ('1','0.75','0.5','0.25','erase','paint')
             self.edit_3d(e)
 
@@ -1162,6 +1194,7 @@ class VoxelWindow(ttk.Frame):
             self.area_start=self.area_end=None
             self.schedule_draw()
         self.stroke_active=False
+        self._stroke_recorded=False
         self.stroke_seen.clear()
         if self._panning or self.edit_tool.get()=='orbit':
             self._panning=False
@@ -1450,10 +1483,9 @@ class VoxelWindow(ttk.Frame):
         if not result[1]:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
-        self.undo_stack.append((self.size,self.voxels,self.world_offset))
-        if len(self.undo_stack)>50:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
+        if not self.stroke_active or not self._stroke_recorded:
+            self.record_scene_history()
+            self._stroke_recorded = self.stroke_active
         self.size,self.voxels,shift=result
         self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
@@ -1465,38 +1497,51 @@ class VoxelWindow(ttk.Frame):
         self.layer.set('Все')
         self.invalidate_model()
 
-    def history(self,redo=False):
-        if self.selected_group is not None or not self.object_is_visible(self.active_object):
-            return
-        source,target=(self.redo_stack,self.undo_stack) if redo else (self.undo_stack,self.redo_stack)
-        if not source:
-            return
-        target.append((self.size,self.voxels,self.world_offset))
-        old_offset=self.world_offset
-        self.size,self.voxels,self.world_offset=source.pop()
-        self.target=tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
+    def scene_snapshot(self):
+        self.store_scene_object()
+        # Geometry is copy-on-write in voxel_edit; copy scene records, not every cell.
+        objects = [{k: v for k, v in obj.items() if k not in ('undo', 'redo')}
+                   for obj in self.scene_objects]
+        return (objects, tuple(self.group_names), tuple(self.group_parents),
+                tuple(self.group_visibility), self.active_object, self.selected_group)
+
+    def record_scene_history(self):
+        record(self.undo_stack, self.redo_stack, self.scene_snapshot())
+
+    def restore_scene_snapshot(self, snapshot):
+        objects, names, parents, visibility, active, selected = snapshot
+        old_offset = self.world_offset
+        self.scene_objects = [dict(obj) for obj in objects]
+        self.group_names, self.group_parents = list(names), list(parents)
+        self.group_visibility = list(visibility)
+        self.expanded_groups.intersection_update(range(len(names)))
+        self.active_object, self.selected_group = active, selected
+        if active is not None:
+            obj = self.scene_objects[active]
+            self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+        else:
+            self.size, self.voxels, self.world_offset = (1, 1, 1), VoxelMap(), (0, 0, 0)
+        self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
+        self.layer.set('Все')
         self.selection.clear()
-        self.selected_cell=None
-        self.dirty=True
-        self.parent.voxel_title(self)
-        self.limit_camera()
-        self.invalidate_model()
+        self.selected_cell = self.pointer = None
+        self.object_drag = None
+        self.stroke_active = self._stroke_recorded = False
+        self.cancel_camera_focus()
+        self.scene_structure_changed()
+
+    def history(self,redo=False):
+        changed, snapshot = step(self.undo_stack, self.redo_stack,
+                                 self.scene_snapshot(), forward=redo)
+        if changed:
+            self.restore_scene_snapshot(snapshot)
 
     def load_library(self):
-        try:
-            data=json.loads(self.library_path.read_text(encoding='utf-8'))
-            if isinstance(data,dict) and isinstance(data.get('colors'),list) and isinstance(data.get('templates'),dict):
-                return data
-        except (OSError,ValueError):
-            pass
-        return {'colors':[],'templates':{}}
+        return self.parent.resource_library.for_mode('3D')
 
     def save_library(self):
         try:
-            self.library_path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.library_path.with_suffix('.tmp')
-            temp.write_text(json.dumps(self.library,ensure_ascii=False,indent=2),encoding='utf-8')
-            temp.replace(self.library_path)
+            self.parent.resource_library.save()
         except OSError as exc:
             messagebox.showerror('Библиотека',str(exc),parent=self)
 
