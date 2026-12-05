@@ -33,6 +33,7 @@ class DockingMixin:
         self._dock_drag = None
         self._dock_preview_job = None
         self._bind_dock_handle(self.sidebar_drag_handle, 'sidebar', self.editor_panes)
+        self._bind_dock_handle(self.palette_local_handle, 'sidebar', self.editor_panes)
         self._bind_dock_handle(self.grouped_sketch_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.grouped_hierarchy_handle, 'hierarchy', self.editor_panes)
         self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
@@ -215,7 +216,7 @@ class DockingMixin:
             return
         panel, container, x, y, *_ = drag
         if abs(event.x_root-x)+abs(event.y_root-y) < 12:
-            if event.widget is self.sidebar_drag_handle:
+            if event.widget in (self.sidebar_drag_handle, self.palette_local_handle):
                 self._select_panel_tab('sidebar')
             elif event.widget is self.grouped_sketch_handle:
                 self._select_panel_tab('sketch')
@@ -349,7 +350,7 @@ class DockingMixin:
                                              stretch='always', minsize=0)
                 else:
                     if not voxel.hierarchy_drag_handle.winfo_manager():
-                        voxel.hierarchy_drag_handle.pack(fill='x', pady=(0, 4), before=panel.winfo_children()[1])
+                        voxel.hierarchy_drag_handle.pack(fill='x', pady=(0, 4), before=voxel.hierarchy_tree)
                     self.hierarchy_group.configure(orient='horizontal' if position in ('left', 'right') else 'vertical')
                     horizontal = position in ('left', 'right')
                     dimension = 'width' if horizontal else 'height'
@@ -369,9 +370,25 @@ class DockingMixin:
                 self.grouped_hierarchy_handle.pack(side='left', padx=(3, 0))
         else:
             self.grouped_hierarchy_handle.pack_forget()
-        if voxel is not None and selected != 'sketch' and not (tabbed and selected == 'hierarchy'):
+        # A local title belongs to its content. A shared row is only needed
+        # for actual tabs; it must not sit above unrelated split panels.
+        shared = tabbed or self._sketch_tabbed_active
+        if shared:
+            if not self.panel_tab_bar.winfo_manager():
+                self.panel_tab_bar.pack(fill='x', padx=4, pady=3, before=self.hierarchy_group)
+            self.palette_local_handle.pack_forget()
+        else:
+            self.panel_tab_bar.pack_forget()
+            if not self.palette_local_handle.winfo_manager():
+                children = self.palette_controls.pack_slaves()
+                opts = {'before': children[0]} if children else {}
+                self.palette_local_handle.pack(fill='x', pady=(0, 3), **opts)
+        if voxel is not None:
             if not self.inspector_bar.winfo_manager():
-                self.inspector_bar.pack(fill='x', pady=(4, 7), before=self.hierarchy_group)
+                children = [w for w in self.palette_controls.pack_slaves()
+                            if w is not self.palette_local_handle]
+                opts = {'before': children[0]} if children else {}
+                self.inspector_bar.pack(fill='x', pady=(4, 7), **opts)
         else:
             self.inspector_bar.pack_forget()
 

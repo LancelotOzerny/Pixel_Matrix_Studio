@@ -186,6 +186,7 @@ class SketchMixin:
             self._shown_sketch = panel if visible else None
             self._schedule_sketch_height_limit()
         self.refresh_sketch_tool()
+        self._sync_hierarchy_group()
 
     def _schedule_sketch_height_limit(self):
         if self._sketch_height_adjustment is None:

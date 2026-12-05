@@ -31,7 +31,7 @@ class HierarchyMixin:
         """Scene hierarchy with independent editable voxel objects."""
         panel = tk.Frame(master, bg=VIEW_BG, width=220, padx=6, pady=6)
         panel.pack_propagate(False)
-        self.hierarchy_drag_handle = ttk.Label(panel, text='⠿  Переместить панель', cursor='fleur', style='Muted.TLabel')
+        self.hierarchy_drag_handle = ttk.Label(panel, text='⠿  Иерархия', cursor='fleur', style='Muted.TLabel')
         self.hierarchy_drag_handle.pack(fill='x', pady=(0, 4))
 
         # Draw crisp, transparent icons independently of the native Tk theme.
@@ -67,10 +67,7 @@ class HierarchyMixin:
         eye_icon = make_icon('eye')
         eye_off_icon = make_icon('eye_off')
         panel.hierarchy_icons = (heading_icon, folder_icon, object_icon, eye_icon, eye_off_icon)
-        ttk.Label(panel, text='Иерархия', image=heading_icon, compound='left',
-                  padding=(4, 2), style='CardTitle.TLabel').pack(
-                      fill='x', pady=(2, 6))
-        tk.Frame(panel, bg=BORDER, height=1).pack(fill='x', pady=(0, 5))
+        # The draggable title is the sole heading.
 
         # A borderless canvas gives explicit control over row spacing,
         # centered disclosure arrows and the thin orange selection outline.

@@ -56,6 +56,7 @@ class SettingsMixin:
         self._update_tooltips()
         self.palette_title.configure(text=tr('palette.title'))
         self.sidebar_drag_handle.configure(text='⠿  ' + tr('palette.title'))
+        self.palette_local_handle.configure(text='⠿  ' + tr('palette.title'))
         for panel in self.sketch_panels.values():
             panel.refresh_text()
         for _, viewport in self.tabs.values():
