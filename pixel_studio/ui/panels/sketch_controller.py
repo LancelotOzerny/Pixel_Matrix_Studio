@@ -35,6 +35,10 @@ class SketchMixin:
             return
         panel = self.sketch_panels.get(key)
         if panel and panel.sketch:
+            if getattr(self, '_sketch_tabbed_active', False):
+                self.sketch_tabs.select(self.sketch_area)
+            if getattr(self, '_workspace_layout', {}).get('sidebar') == 'hidden':
+                self.set_panel_position('sidebar', 'right')
             panel.canvas.focus_set()
         else:
             self._choose_sketch(key)
@@ -83,6 +87,7 @@ class SketchMixin:
         previous = self._shown_sketch
         tabbed = bool(getattr(self, '_workspace_layout', {}).get('sketch_tabbed')) and panel is not None
         if previous is not panel or getattr(self, '_sketch_tabbed_active', False) != tabbed:
+            old_tab = self.sketch_tabs.select()
             if previous is not None:
                 previous.pack_forget()
             for tab in self.sketch_tabs.tabs():
@@ -95,6 +100,8 @@ class SketchMixin:
                 self.sketch_split.add(self.sketch_tabs, stretch='always')
                 self.sketch_tabs.add(self.palette_controls, text='Палитра / свойства')
                 self.sketch_tabs.add(self.sketch_area, text='Эскиз')
+                if old_tab == str(self.sketch_area):
+                    self.sketch_tabs.select(self.sketch_area)
             else:
                 self.sketch_split.add(self.palette_controls, stretch='never' if panel else 'always')
                 if panel is not None:
