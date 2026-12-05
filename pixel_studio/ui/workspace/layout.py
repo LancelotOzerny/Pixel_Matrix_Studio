@@ -112,7 +112,7 @@ class WorkspaceMixin:
                    command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
     def _begin_palette_resize(self, event):
-        if self.editor_panes.identify(event.x, event.y):
+        if len(self.editor_panes.panes()) == 2 and self.editor_panes.identify(event.x, event.y):
             self._palette_dragging = True
             if self._palette_width_adjustment is not None:
                 self.after_cancel(self._palette_width_adjustment)
@@ -125,7 +125,13 @@ class WorkspaceMixin:
 
     def _remember_palette_width(self):
         mode = '3D' if self.active_voxel else '2D'
-        self._palette_widths[mode] = self.palette_sidebar.winfo_width()
+        position = getattr(self, '_workspace_layout', {}).get('sidebar', 'right')
+        if position in ('top', 'bottom'):
+            self._workspace_layout['height'] = self.palette_sidebar.winfo_height()
+        elif position in ('left', 'right'):
+            self._palette_widths[mode] = self.palette_sidebar.winfo_width()
+        if hasattr(self, 'workspace_store'):
+            self._persist_workspace()
         self._palette_mode = mode
         self._schedule_palette_width_limit()
 
@@ -136,6 +142,9 @@ class WorkspaceMixin:
     def _limit_palette_width(self):
         self._palette_width_adjustment = None
         panes = self.editor_panes
+        position = getattr(self, '_workspace_layout', {}).get('sidebar', 'right')
+        if position not in ('left', 'right') or len(panes.panes()) != 2:
+            return
         if self._palette_dragging or panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
             return
         mode = '3D' if self.active_voxel else '2D'
@@ -144,7 +153,7 @@ class WorkspaceMixin:
         maximum = max(180, panes.winfo_width() - minimum_workspace - sash)
         self._palette_mode = mode
         target = min(max(self._palette_widths[mode], 180), maximum)
-        x = panes.winfo_width() - target - sash
+        x = target if position == 'left' else panes.winfo_width() - target - sash
         if abs(panes.sash_coord(0)[0] - x) > 1:
             panes.sash_place(0, x, 0)
 
