@@ -116,6 +116,7 @@ class MenuMixin:
                         current.add_checkbutton(label=menu.entrycget(i, 'label'), variable=self.checkerboard_enabled, command=self.toggle_checkerboard)
                     else:
                         current.add_command(label=menu.entrycget(i, 'label'), command=lambda j=i: menu.invoke(j))
+                self.add_theme_menu(current)
                 self.add_workspace_menu(current)
                 current.tk_popup(button.winfo_rootx(), button.winfo_rooty()+button.winfo_height())
                 return
@@ -134,9 +135,17 @@ class MenuMixin:
         for label,action in groups[index]:
             current.add_command(label=label,command=action)
         if index==2:
+            self.add_theme_menu(current)
             self.add_workspace_menu(current)
             current.add_checkbutton(label='Сетка',variable=voxel.grid_enabled,command=voxel.schedule_draw)
         current.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
+
+    def add_theme_menu(self, menu):
+        submenu = self._popup_menu(menu)
+        for name, label in (('dark', 'Тёмная'), ('light', 'Светлая')):
+            submenu.add_command(label=('✓ ' if self.settings.theme == name else '') + label,
+                                command=lambda n=name: self.change_theme(n))
+        menu.add_cascade(label='Тема интерфейса', menu=submenu)
 
     def _popup_menu(self, parent=None):
         return tk.Menu(parent if parent is not None else self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=ACCENT,
