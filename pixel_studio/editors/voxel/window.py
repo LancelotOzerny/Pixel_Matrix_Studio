@@ -229,6 +229,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         super().destroy()
 
     def dispose(self):
+        if self.hierarchy_panel.master is not self.scene_panes:
+            self.hierarchy_panel.destroy()
         self.inspector.destroy()
         self.layer_card.destroy()
         self.destroy()

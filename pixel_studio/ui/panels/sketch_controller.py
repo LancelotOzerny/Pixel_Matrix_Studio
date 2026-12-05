@@ -107,7 +107,7 @@ class SketchMixin:
 
     def _select_panel_tab(self, key):
         self._selected_panel_tab = key
-        if self._sketch_tabbed_active:
+        if key != 'hierarchy' and self._sketch_tabbed_active:
             for pane in self.sketch_split.panes():
                 self.sketch_split.forget(pane)
             self.sketch_split.add(self.sketch_area if key == 'sketch' else self.palette_controls,
@@ -115,6 +115,7 @@ class SketchMixin:
         if key == 'sidebar':
             self._show_palette()
         self._update_panel_tab_headers()
+        self._sync_hierarchy_group()
 
     def _update_panel_tab_headers(self):
         tabbed = self._sketch_tabbed_active
@@ -123,7 +124,11 @@ class SketchMixin:
         self.grouped_sketch_handle.configure(
             style='CardTitle.TLabel' if self._selected_panel_tab == 'sketch' else 'Muted.TLabel')
         if tabbed:
-            self.grouped_sketch_handle.pack(side='left', padx=(3, 0))
+            if not self.grouped_sketch_handle.winfo_manager():
+                if self.grouped_hierarchy_handle.winfo_manager():
+                    self.grouped_sketch_handle.pack(side='left', padx=(3, 0), before=self.grouped_hierarchy_handle)
+                else:
+                    self.grouped_sketch_handle.pack(side='left', padx=(3, 0))
             self.sketch_drag_handle.pack_forget()
         else:
             self.grouped_sketch_handle.pack_forget()
@@ -175,7 +180,7 @@ class SketchMixin:
             if visible:
                 panel = self._move_sketch_view(key, panel, self._sketch_host())
                 panel.pack(fill='both', expand=True)
-            if not tabbed:
+            if not tabbed and self._selected_panel_tab == 'sketch':
                 self._selected_panel_tab = 'sidebar'
             self._update_panel_tab_headers()
             self._shown_sketch = panel if visible else None

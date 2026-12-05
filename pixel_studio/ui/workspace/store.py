@@ -9,7 +9,8 @@ DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
            'widths': {'2D': 200, '3D': 320}, 'height': 220, 'hierarchy_width': 220, 'hierarchy_height': 220,
            'geometry': {}, 'sketch_tabbed': False,
            'sketch_target': 'sidebar', 'sketch_position': 'bottom',
-           'sketch_width': 300, 'sketch_height': 260}
+           'sketch_width': 300, 'sketch_height': 260,
+           'hierarchy_target': 'editor', 'hierarchy_relative': 'tab'}
 
 def normalize(raw):
     raw = raw if isinstance(raw, dict) else {}
@@ -46,6 +47,12 @@ def normalize(raw):
     for key in ('sketch_width', 'sketch_height'):
         if type(raw.get(key)) is int:
             result[key] = max(120, min(1600, raw[key]))
+    if raw.get('hierarchy_target') in ('editor', 'sidebar'):
+        result['hierarchy_target'] = raw['hierarchy_target']
+    if raw.get('hierarchy_relative') in ('left', 'right', 'top', 'bottom', 'tab'):
+        result['hierarchy_relative'] = raw['hierarchy_relative']
+    if result['hierarchy'] == 'hidden':
+        result['hierarchy_target'] = 'editor'
     geometry = raw.get('geometry')
     if isinstance(geometry, dict):
         import re

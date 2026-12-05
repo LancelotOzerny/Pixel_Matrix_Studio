@@ -77,7 +77,7 @@ class HierarchyMixin:
         tree = tk.Canvas(panel, bg=VIEW_BG, bd=0, highlightthickness=0,
                          relief='flat', takefocus=False)
         tree.pack(fill='both', expand=True)
-        expanded = set()
+        expanded = set(getattr(self, 'expanded_groups', ()))
         self.expanded_groups = expanded
         visible_rows = []
         row_height = 30

@@ -62,11 +62,16 @@ class WorkspaceMixin:
         self.sidebar_drag_handle = ttk.Label(self.panel_tab_bar, text='⠿  Палитра', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
         self.sidebar_drag_handle.pack(side='left')
         self.grouped_sketch_handle = ttk.Label(self.panel_tab_bar, text='⠿  Эскиз', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.grouped_hierarchy_handle = ttk.Label(self.panel_tab_bar, text='⠿  Иерархия', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
         self.inspector_bar = ttk.Frame(self.palette_sidebar)
         # Only 3D has extra inspector actions; no empty bar in 2D.
-        self.sketch_split = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+        self.hierarchy_group = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+                                              sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.hierarchy_group.pack(fill='both', expand=True)
+        self._hierarchy_group_signature = None
+        self.sketch_split = tk.PanedWindow(self.hierarchy_group, orient='vertical', bg=BG, bd=0,
                                           sashwidth=9, sashrelief='flat', opaqueresize=True)
-        self.sketch_split.pack(fill='both', expand=True)
+        self.hierarchy_group.add(self.sketch_split, stretch='always', minsize=80)
         self.palette_controls = ttk.Frame(self.sketch_split)
         self.sketch_area = ttk.Frame(self.sketch_split)
         self.sketch_drag_handle = ttk.Label(self.sketch_area, text='⠿  Эскиз', cursor='fleur', style='Muted.TLabel')
@@ -208,7 +213,7 @@ class WorkspaceMixin:
                 previous.layer_card.pack_forget()
             self._shown_voxel = voxel
             if voxel is not None:
-                self.inspector_bar.pack(fill='x', pady=(4, 7), before=self.sketch_split)
+                self.inspector_bar.pack(fill='x', pady=(4, 7), before=self.hierarchy_group)
                 self.templates_button.pack(side='left', padx=(0, 3))
                 self.properties_button.pack(side='left')
                 voxel.inspector.pack(fill='x')
