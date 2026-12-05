@@ -44,3 +44,20 @@ class WorkspaceTests(unittest.TestCase):
                                 ((600, 400), 'floating'), ((50, 400), 'floating')]:
             with self.subTest(point=point):
                 self.assertEqual(DockingMixin._drop_position(container, *point), expected)
+
+    def test_signed_desktop_coordinates(self):
+        for x, y in ((-1400, 100), (1920, 80), (100, -900), (-1200, -600)):
+            with self.subTest(x=x, y=y):
+                geometry = DockingMixin._geometry_string((x, y, 320, 440))
+                self.assertEqual(geometry, f'320x440+{x}+{y}')
+                self.assertEqual(normalize({'geometry': {'sidebar': geometry}})['geometry']['sidebar'], geometry)
+
+    def test_delete_inactive_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = WorkspaceStore(Path(directory) / 'workspaces.json')
+            store.save_as('First', store.current())
+            store.save_as('Second', store.current())
+            store.delete('First')
+            self.assertEqual(store.active, 'Second')
+            self.assertNotIn('First', store.layouts)
+            self.assertIn('Default', store.layouts)

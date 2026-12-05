@@ -116,9 +116,9 @@ class DockingMixin:
     @staticmethod
     def _geometry_string(rect):
         x, y, width, height = rect
-        # Tk's negative offsets are measured from the far screen edge, not
-        # absolute negative coordinates. Clamp this first implementation.
-        return f'{max(1,width)}x{max(1,height)}+{max(0,x)}+{max(0,y)}'
+        # Explicit plus signs select absolute desktop coordinates, including
+        # negative coordinates on monitors left of or above the primary one.
+        return f'{max(1,width)}x{max(1,height)}+{x}+{y}'
 
     def _show_dock_preview(self, rect, position):
         preview = getattr(self, '_dock_preview', None)
@@ -126,6 +126,8 @@ class DockingMixin:
             preview = tk.Toplevel(self)
             preview.withdraw()
             preview.overrideredirect(True)
+            preview.transient(self)
+            preview.tk.call('wm', 'positionfrom', preview._w, 'user')
             preview.configure(bg='#5599e8', highlightbackground='#b5d8ff',
                               highlightthickness=2)
             try:
@@ -138,6 +140,7 @@ class DockingMixin:
         preview.configure(bg='#5599e8' if position != 'floating' else '#8492a8')
         preview.geometry(self._geometry_string(rect))
         preview.deiconify()
+        preview.geometry(self._geometry_string(rect))
         preview.lift()
 
     def _animate_dock_preview(self, preview, step):
@@ -248,7 +251,7 @@ class DockingMixin:
         layout = self._workspace_layout
         old_position = layout['sidebar']
         old_geometry = layout['geometry'].get('sidebar', '320x440+80+80')
-        if layout['sketch_target'] == 'sidebar' and self._shown_sketch is not None:
+        if layout['sketch_target'] == 'sidebar' and layout['sketch_position'] != 'hidden':
             layout['sketch_target'] = 'editor'
             layout['sketch_position'] = old_position
             layout['sketch_tabbed'] = False
@@ -269,7 +272,8 @@ class DockingMixin:
         widget.tk.call('wm', 'manage', widget._w)
         widget.tk.call('wm', 'title', widget._w, title)
         widget.tk.call('wm', 'transient', widget._w, self._w)
-        geometry = self._workspace_layout['geometry'].get(key, '320x440+80+80')
+        geometry = self._workspace_layout['geometry'].get(key) or self._geometry_string((self.winfo_rootx()+80, self.winfo_rooty()+80, 320, 440))
+        widget.tk.call('wm', 'positionfrom', widget._w, 'user')
         widget.tk.call('wm', 'geometry', widget._w, geometry)
         command = widget.register(lambda: self.set_panel_position(key, 'hidden' if key == 'history' else 'right'))
         previous = getattr(widget, '_dock_close_command', None)
@@ -288,7 +292,9 @@ class DockingMixin:
         for key, widget in pairs:
             position = self._workspace_layout['sketch_position' if key == 'sketch' else key]
             if position == 'floating' and widget.winfo_toplevel() == widget:
-                self._workspace_layout['geometry'][key] = str(widget.tk.call('wm', 'geometry', widget._w))
+                if widget.winfo_ismapped() and widget.winfo_width() > 1 and widget.winfo_height() > 1:
+                    self._workspace_layout['geometry'][key] = self._geometry_string((
+                        widget.winfo_x(), widget.winfo_y(), widget.winfo_width(), widget.winfo_height()))
 
     def _apply_workspace(self):
         layout = self._workspace_layout
@@ -503,6 +509,8 @@ class DockingMixin:
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:
             raise ValueError('Unknown panel or position')
         self._capture_floating_geometry()
+        if panel == 'sidebar' and position == 'hidden':
+            self._detach_sidebar_members()
         self._workspace_layout[panel] = position
         if panel == 'hierarchy':
             self._workspace_layout['hierarchy_target'] = 'editor'
@@ -595,16 +603,19 @@ class DockingMixin:
         self._workspace_layout = self.workspace_store.reset()
         self._apply_workspace()
 
-    def delete_workspace(self):
-        name = self.workspace_store.active
+    def delete_workspace(self, name=None):
+        name = name or self.workspace_store.active
         if name != 'Default' and messagebox.askyesno('Рабочее пространство',
                 f'Удалить «{name}»?', parent=self):
+            self._persist_workspace()
+            was_active = self.workspace_store.active == name
             self._workspace_layout = self.workspace_store.delete(name)
-            self._apply_workspace()
+            if was_active:
+                self._apply_workspace()
 
     def add_workspace_menu(self, menu):
         panels = self._popup_menu(menu)
-        for panel, title in (('sidebar', 'Палитра / свойства / эскиз'),
+        for panel, title in (('sidebar', 'Палитра / свойства'),
                              ('hierarchy', 'Иерархия 3D')):
             if panel == 'hierarchy' and self.active_voxel is None:
                 continue
@@ -629,6 +640,10 @@ class DockingMixin:
         spaces.add_separator()
         spaces.add_command(label='Сохранить как…', command=self.save_workspace_as)
         spaces.add_command(label='Восстановить Default', command=self.reset_workspace)
-        if self.workspace_store.active != 'Default':
-            spaces.add_command(label='Удалить текущий', command=self.delete_workspace)
+        custom = sorted(name for name in self.workspace_store.layouts if name != 'Default')
+        delete_menu = self._popup_menu(spaces)
+        for name in custom:
+            delete_menu.add_command(label=name, command=lambda n=name: self.delete_workspace(n))
+        spaces.add_cascade(label='Удалить рабочее пространство', menu=delete_menu,
+                           state='normal' if custom else 'disabled')
         menu.add_cascade(label='Рабочее пространство', menu=spaces)

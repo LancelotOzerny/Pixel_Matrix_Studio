@@ -67,7 +67,7 @@ def normalize(raw):
         import re
         for key in ('sidebar', 'hierarchy', 'sketch', 'history'):
             value = geometry.get(key)
-            if isinstance(value, str) and re.fullmatch(r'\d{2,4}x\d{2,4}[+-]\d{1,5}[+-]\d{1,5}', value):
+            if isinstance(value, str) and re.fullmatch(r'\d{1,5}x\d{1,5}(?:\+-?|- )\d{1,6}(?:\+-?|- )\d{1,6}'.replace(' ', ''), value):
                 result['geometry'][key] = value
     return result
 
