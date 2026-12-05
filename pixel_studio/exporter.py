@@ -1,7 +1,4 @@
-from pathlib import Path
-
-from .model import PixelDocument
-
-
-def save_png(document: PixelDocument, destination: str | Path) -> None:
-    document.to_image().save(destination, format="PNG")
+"""Compatibility alias for projects.exporters.png."""
+import sys
+from .projects.exporters import png as _implementation
+sys.modules[__name__] = _implementation
