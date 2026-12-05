@@ -8,12 +8,15 @@ from tkinter import simpledialog, messagebox
 from .store import WorkspaceStore, POSITIONS
 
 LABELS = {'left': 'Слева', 'right': 'Справа', 'top': 'Сверху',
-          'bottom': 'Снизу', 'hidden': 'Скрыть'}
+          'bottom': 'Снизу', 'hidden': 'Скрыть', 'floating': 'Отдельное окно'}
 
 def dock_pair(panes, center, panel, position, size=220):
     for child in panes.panes():
         panes.forget(child)
-    horizontal = position in ('left', 'right', 'hidden')
+    # A managed frame must be returned to ordinary widget management first.
+    if panel.winfo_toplevel() == panel:
+        panel.wm_forget() if hasattr(panel, 'wm_forget') else panel.tk.call('wm', 'forget', panel._w)
+    horizontal = position in ('left', 'right', 'hidden', 'floating')
     panes.configure(orient='horizontal' if horizontal else 'vertical')
     opts = {'minsize': 180 if horizontal else 100, 'stretch': 'never',
             'width' if horizontal else 'height': size}
@@ -27,7 +30,82 @@ class DockingMixin:
     def _init_workspace(self):
         self.workspace_store = WorkspaceStore(self.settings_store.path.with_name('workspaces.json'))
         self._workspace_layout = self.workspace_store.current()
+        self._dock_drag = None
+        self._bind_dock_handle(self.sidebar_drag_handle, 'sidebar', self.editor_panes)
         self._apply_workspace()
+
+    def _bind_dock_handle(self, handle, panel, container):
+        handle.bind('<ButtonPress-1>', lambda e: self._start_dock_drag(e, panel, container), add='+')
+        handle.bind('<B1-Motion>', self._move_dock_drag, add='+')
+        handle.bind('<ButtonRelease-1>', self._finish_dock_drag, add='+')
+        handle.bind('<Button-3>', lambda e: self._dock_context(e, panel), add='+')
+
+    def _dock_context(self, event, panel):
+        menu = self._popup_menu()
+        for position in POSITIONS:
+            menu.add_command(label=LABELS[position],
+                command=lambda p=position: self.set_panel_position(panel, p))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _start_dock_drag(self, event, panel, container):
+        self._dock_drag = (panel, container, event.x_root, event.y_root)
+        self._dock_hint = None
+
+    @staticmethod
+    def _drop_position(container, x, y):
+        left, top = container.winfo_rootx(), container.winfo_rooty()
+        width, height = container.winfo_width(), container.winfo_height()
+        x, y = x-left, y-top
+        if not (0 <= x < width and 0 <= y < height):
+            return 'floating'
+        distances = {'left': x/max(width, 1), 'right': (width-x)/max(width, 1),
+                     'top': y/max(height, 1), 'bottom': (height-y)/max(height, 1)}
+        return min(distances, key=distances.get)
+
+    def _move_dock_drag(self, event):
+        if self._dock_drag is None:
+            return
+        panel, container, x, y = self._dock_drag
+        if abs(event.x_root-x)+abs(event.y_root-y) < 12:
+            return
+        position = self._drop_position(container, event.x_root, event.y_root)
+        if position != self._dock_hint:
+            self._dock_hint = position
+            status = self.active_voxel.status if self.active_voxel else self.status
+            status.set('Закрепить панель: ' + LABELS[position])
+
+    def _finish_dock_drag(self, event):
+        if self._dock_drag is None:
+            return
+        panel, container, x, y = self._dock_drag
+        self._dock_drag = None
+        if abs(event.x_root-x)+abs(event.y_root-y) >= 12:
+            self.set_panel_position(panel, self._drop_position(container, event.x_root, event.y_root))
+        self._dock_hint = None
+
+    def _float_panel(self, widget, key, title):
+        # wm manage supports Tk Frame, not ttk.Frame. The live widget is
+        # retained, including all children, bindings and document state.
+        widget.tk.call('wm', 'manage', widget._w)
+        widget.tk.call('wm', 'title', widget._w, title)
+        widget.tk.call('wm', 'transient', widget._w, self._w)
+        geometry = self._workspace_layout['geometry'].get(key, '320x440+80+80')
+        widget.tk.call('wm', 'geometry', widget._w, geometry)
+        command = widget.register(lambda: self.set_panel_position(key, 'right'))
+        previous = getattr(widget, '_dock_close_command', None)
+        widget.tk.call('wm', 'protocol', widget._w, 'WM_DELETE_WINDOW', command)
+        if previous:
+            widget.deletecommand(previous)
+        widget._dock_close_command = command
+
+    def _capture_floating_geometry(self):
+        pairs = [('sidebar', self.palette_sidebar)]
+        voxel = self.active_voxel
+        if voxel is not None:
+            pairs.append(('hierarchy', voxel.hierarchy_panel))
+        for key, widget in pairs:
+            if self._workspace_layout[key] == 'floating' and widget.winfo_toplevel() == widget:
+                self._workspace_layout['geometry'][key] = str(widget.tk.call('wm', 'geometry', widget._w))
 
     def _apply_workspace(self):
         layout = self._workspace_layout
@@ -36,14 +114,42 @@ class DockingMixin:
         mode = '3D' if self.active_voxel else '2D'
         dock_pair(self.editor_panes, self.workspace, self.palette_sidebar, position,
                   layout['widths'][mode] if position in ('left', 'right') else layout['height'])
+        if position == 'floating':
+            self._float_panel(self.palette_sidebar, 'sidebar', 'Палитра / свойства / эскиз')
         for voxel in self.voxel_tabs.values():
             self._apply_hierarchy(voxel)
         self._apply_tools()
+        self._sync_sketch()
         self._schedule_palette_width_limit()
 
     def _apply_hierarchy(self, voxel):
         position = self._workspace_layout['hierarchy']
-        dock_pair(voxel.scene_panes, voxel.viewport_frame, voxel.hierarchy_panel, position)
+        size = self._workspace_layout['hierarchy_width' if position in ('left', 'right') else 'hierarchy_height']
+        dock_pair(voxel.scene_panes, voxel.viewport_frame, voxel.hierarchy_panel, position, size)
+        if position == 'floating' and voxel is self.active_voxel:
+            self._float_panel(voxel.hierarchy_panel, 'hierarchy', 'Иерархия 3D')
+
+    def _remember_hierarchy_size(self, voxel):
+        if voxel is not self.active_voxel:
+            return
+        position = self._workspace_layout['hierarchy']
+        if position in ('left', 'right'):
+            self._workspace_layout['hierarchy_width'] = voxel.hierarchy_panel.winfo_width()
+        elif position in ('top', 'bottom'):
+            self._workspace_layout['hierarchy_height'] = voxel.hierarchy_panel.winfo_height()
+        else:
+            return
+        self._persist_workspace()
+
+    def _sync_floating_hierarchy(self):
+        if self._workspace_layout['hierarchy'] != 'floating':
+            return
+        for voxel in self.voxel_tabs.values():
+            if voxel is not self.active_voxel and voxel.hierarchy_panel.winfo_toplevel() == voxel.hierarchy_panel:
+                voxel.hierarchy_panel.tk.call('wm', 'forget', voxel.hierarchy_panel._w)
+        voxel = self.active_voxel
+        if voxel is not None and voxel.hierarchy_panel.winfo_toplevel() != voxel.hierarchy_panel:
+            self._apply_hierarchy(voxel)
 
     def _apply_tools(self):
         visible = self._workspace_layout['tools']
@@ -52,6 +158,7 @@ class DockingMixin:
             voxel.floating_tools.set_visible(visible)
 
     def _persist_workspace(self):
+        self._capture_floating_geometry()
         self._workspace_layout['widths'] = dict(self._palette_widths)
         try:
             self.workspace_store.update(self._workspace_layout)
@@ -61,6 +168,7 @@ class DockingMixin:
     def set_panel_position(self, panel, position):
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:
             raise ValueError('Unknown panel or position')
+        self._capture_floating_geometry()
         self._workspace_layout[panel] = position
         if panel == 'sidebar':
             self._apply_workspace()
@@ -69,12 +177,18 @@ class DockingMixin:
                 self._apply_hierarchy(voxel)
         self._persist_workspace()
 
+    def toggle_sketch_tab(self):
+        self._workspace_layout['sketch_tabbed'] = not self._workspace_layout['sketch_tabbed']
+        self._sync_sketch()
+        self._persist_workspace()
+
     def toggle_tools(self):
         self._workspace_layout['tools'] = not self._workspace_layout['tools']
         self._apply_tools()
         self._persist_workspace()
 
     def select_workspace(self, name):
+        self._persist_workspace()
         self._workspace_layout = self.workspace_store.select(name)
         self._apply_workspace()
 
@@ -83,6 +197,7 @@ class DockingMixin:
         if name is None:
             return
         try:
+            self._capture_floating_geometry()
             self.workspace_store.save_as(name, self._workspace_layout)
         except (ValueError, OSError) as exc:
             messagebox.showerror('Рабочее пространство', str(exc), parent=self)
@@ -110,6 +225,8 @@ class DockingMixin:
             panels.add_cascade(label=title, menu=submenu)
         panels.add_command(label=('Скрыть' if self._workspace_layout['tools'] else 'Показать') + ' инструменты',
                            command=self.toggle_tools)
+        panels.add_command(label='Эскиз: ' + ('отдельная панель' if self._workspace_layout['sketch_tabbed'] else 'вкладка'),
+                           command=self.toggle_sketch_tab)
         panels.add_command(label='История (отдельное окно)', command=self.show_history)
         menu.add_cascade(label='Панели', menu=panels)
         spaces = self._popup_menu(menu)
