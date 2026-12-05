@@ -31,6 +31,7 @@ class DockingMixin:
         self.workspace_store = WorkspaceStore(self.settings_store.path.with_name('workspaces.json'))
         self._workspace_layout = self.workspace_store.current()
         self._dock_drag = None
+        self._dock_preview_job = None
         self._bind_dock_handle(self.sidebar_drag_handle, 'sidebar', self.editor_panes)
         self._apply_workspace()
 
@@ -110,17 +111,32 @@ class DockingMixin:
             preview.configure(bg='#5599e8', highlightbackground='#b5d8ff',
                               highlightthickness=2)
             try:
-                preview.attributes('-alpha', .36)
+                preview.attributes('-alpha', .12)
                 preview.attributes('-topmost', True)
             except tk.TclError:
                 pass
             self._dock_preview = preview
+            self._animate_dock_preview(preview, 0)
         preview.configure(bg='#5599e8' if position != 'floating' else '#8492a8')
         preview.geometry(self._geometry_string(rect))
         preview.deiconify()
         preview.lift()
 
+    def _animate_dock_preview(self, preview, step):
+        self._dock_preview_job = None
+        if self._dock_preview is not preview or not preview.winfo_exists():
+            return
+        try:
+            preview.attributes('-alpha', .12 + .24 * (1-(1-step/5)**2))
+        except tk.TclError:
+            return
+        if step < 5:
+            self._dock_preview_job = self.after(16, lambda: self._animate_dock_preview(preview, step+1))
+
     def _clear_dock_preview(self):
+        if self._dock_preview_job is not None:
+            self.after_cancel(self._dock_preview_job)
+            self._dock_preview_job = None
         preview = getattr(self, '_dock_preview', None)
         if preview is not None:
             preview.destroy()
@@ -291,13 +307,16 @@ class DockingMixin:
         panels = self._popup_menu(menu)
         for panel, title in (('sidebar', 'Палитра / свойства / эскиз'),
                              ('hierarchy', 'Иерархия 3D')):
+            if panel == 'hierarchy' and self.active_voxel is None:
+                continue
             visible = self._workspace_layout[panel] != 'hidden'
             panels.add_command(label=('Скрыть ' if visible else 'Показать ') + title,
                 command=lambda p=panel, v=visible: self.set_panel_position(p, 'hidden' if v else 'right'))
         panels.add_command(label=('Скрыть' if self._workspace_layout['tools'] else 'Показать') + ' инструменты',
                            command=self.toggle_tools)
-        panels.add_command(label='Эскиз: ' + ('отдельная панель' if self._workspace_layout['sketch_tabbed'] else 'вкладка'),
-                           command=self.toggle_sketch_tab)
+        if self._shown_sketch is not None:
+            panels.add_command(label='Эскиз: ' + ('отдельная панель' if self._workspace_layout['sketch_tabbed'] else 'вкладка'),
+                               command=self.toggle_sketch_tab)
         panels.add_command(label='История (отдельное окно)', command=self.show_history)
         menu.add_cascade(label='Панели', menu=panels)
         spaces = self._popup_menu(menu)
