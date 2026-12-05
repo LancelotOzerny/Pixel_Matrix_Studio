@@ -39,7 +39,6 @@ from .core.commands import CommandMixin
 class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        apply_theme(self)
         self._set_window_icon()
         self.geometry(f'{min(1440, int(self.winfo_screenwidth() * .94))}x'
                       f'{min(880, int(self.winfo_screenheight() * .88))}')
@@ -53,6 +52,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        apply_theme(self, self.settings.theme)
         self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))
         self.history_window = None
         localization.reload()
