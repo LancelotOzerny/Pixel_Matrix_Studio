@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .localization import tr
 from .settings_schema import all_fields, categories
+from .parser import save_json
 
 
 def _configured_default(storage_key: str, fallback):
@@ -136,6 +137,4 @@ class SettingsStore:
 
     def save(self, settings: EditorSettings) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        save_json(asdict(settings), self.path)
