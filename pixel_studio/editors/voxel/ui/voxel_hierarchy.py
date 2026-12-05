@@ -29,8 +29,10 @@ EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"
 class HierarchyMixin:
     def build_hierarchy_panel(self, master):
         """Scene hierarchy with independent editable voxel objects."""
-        panel = ttk.Frame(master, style='Card.TFrame', width=220, padding=6)
+        panel = tk.Frame(master, bg=VIEW_BG, width=220, padx=6, pady=6)
         panel.pack_propagate(False)
+        self.hierarchy_drag_handle = ttk.Label(panel, text='⠿  Переместить панель', cursor='fleur', style='Muted.TLabel')
+        self.hierarchy_drag_handle.pack(fill='x', pady=(0, 4))
 
         # Draw crisp, transparent icons independently of the native Tk theme.
         def make_icon(kind):
