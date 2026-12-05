@@ -194,7 +194,9 @@ class SketchMixin:
     def _size_sketch_layout(self):
         layout = self._workspace_layout
         has_sketch = (self._shown_sketch is not None and layout['sketch_target'] == 'sidebar')
-        color_height, colors_height = (32, 48) if has_sketch else (104, 96)
+        hierarchy_split = (self.active_voxel is not None and layout['hierarchy_target'] == 'sidebar'
+                           and layout['hierarchy_relative'] in ('top', 'bottom'))
+        color_height, colors_height = (32, 48) if has_sketch or hierarchy_split else (104, 96)
         for widget, height in ((self.palette_panel.current, color_height),
                                (self.palette_panel.grid_canvas, colors_height)):
             if int(widget.cget('height')) != height:

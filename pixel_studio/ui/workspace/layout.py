@@ -187,7 +187,7 @@ class WorkspaceMixin:
             self.palette_panel.pack(fill='both', expand=True)
         else:
             voxel.layer_card.pack_forget()
-            self.palette_panel.pack(fill='x', before=voxel.inspector)
+            self.palette_panel.pack(fill='both', expand=True, before=voxel.inspector)
         self.palette_title.configure(style='Selected.Inspector.TButton')
         self.properties_button.configure(style='Inspector.TButton')
         self._schedule_sketch_height_limit()

@@ -231,16 +231,31 @@ class DockingMixin:
             self._join_sidebar_to_sketch(position)
         else:
             geometry = self._geometry_string(rect) if position == 'floating' else None
-            if panel == 'sidebar' and self._sketch_tabbed_active:
-                layout = self._workspace_layout
-                self._capture_floating_geometry()
-                old_position = layout['sidebar']
-                if old_position == 'floating':
-                    layout['geometry']['sketch'] = layout['geometry'].get('sidebar', '320x440+80+80')
-                layout['sketch_target'] = 'editor'
-                layout['sketch_position'] = old_position
-                layout['sketch_tabbed'] = False
+            if panel == 'sidebar':
+                self._detach_sidebar_members()
             self.set_panel_position(panel, position, geometry=geometry)
+
+    def _detach_sidebar_members(self):
+        # The sidebar is the physical host, not the logical group being dragged.
+        # Move its other members to independent hosts at the old location.
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        old_position = layout['sidebar']
+        old_geometry = layout['geometry'].get('sidebar', '320x440+80+80')
+        if layout['sketch_target'] == 'sidebar' and self._shown_sketch is not None:
+            layout['sketch_target'] = 'editor'
+            layout['sketch_position'] = old_position
+            layout['sketch_tabbed'] = False
+            if old_position == 'floating':
+                layout['geometry']['sketch'] = old_geometry
+            self._sketch_external_signature = None
+        if layout['hierarchy_target'] == 'sidebar':
+            layout['hierarchy_target'] = 'editor'
+            layout['hierarchy'] = old_position
+            if old_position == 'floating':
+                layout['geometry']['hierarchy'] = old_geometry
+            self._hierarchy_group_signature = None
+        self._selected_panel_tab = 'sidebar'
 
     def _float_panel(self, widget, key, title):
         # wm manage supports Tk Frame, not ttk.Frame. The live widget is
@@ -331,16 +346,21 @@ class DockingMixin:
                 if tabbed:
                     voxel.hierarchy_drag_handle.pack_forget()
                     self.hierarchy_group.add(panel if selected == 'hierarchy' else self.sketch_split,
-                                             stretch='always', minsize=80)
+                                             stretch='always', minsize=0)
                 else:
                     if not voxel.hierarchy_drag_handle.winfo_manager():
                         voxel.hierarchy_drag_handle.pack(fill='x', pady=(0, 4), before=panel.winfo_children()[1])
                     self.hierarchy_group.configure(orient='horizontal' if position in ('left', 'right') else 'vertical')
+                    horizontal = position in ('left', 'right')
+                    dimension = 'width' if horizontal else 'height'
+                    total = self.hierarchy_group.winfo_width() if horizontal else self.hierarchy_group.winfo_height()
+                    size = max(80, (total - int(self.hierarchy_group.cget('sashwidth'))) // 2)
+                    opts = {'minsize': 56, 'stretch': 'always', dimension: size}
                     if position in ('left', 'top'):
-                        self.hierarchy_group.add(panel, minsize=80, stretch='always')
-                    self.hierarchy_group.add(self.sketch_split, minsize=80, stretch='always')
+                        self.hierarchy_group.add(panel, **opts)
+                    self.hierarchy_group.add(self.sketch_split, **opts)
                     if position in ('right', 'bottom'):
-                        self.hierarchy_group.add(panel, minsize=80, stretch='always')
+                        self.hierarchy_group.add(panel, **opts)
             else:
                 self.hierarchy_group.add(self.sketch_split, stretch='always', minsize=80)
         if tabbed:
@@ -349,7 +369,7 @@ class DockingMixin:
                 self.grouped_hierarchy_handle.pack(side='left', padx=(3, 0))
         else:
             self.grouped_hierarchy_handle.pack_forget()
-        if voxel is not None and not (tabbed and selected == 'hierarchy'):
+        if voxel is not None and selected != 'sketch' and not (tabbed and selected == 'hierarchy'):
             if not self.inspector_bar.winfo_manager():
                 self.inspector_bar.pack(fill='x', pady=(4, 7), before=self.hierarchy_group)
         else:
@@ -451,6 +471,7 @@ class DockingMixin:
         self._persist_workspace()
 
     def _join_sidebar_to_sketch(self, position):
+        self._detach_sidebar_members()
         # Use the reference window as the new common host, then place the
         # reference relative to the palette (the inverse of the drag).
         self._capture_floating_geometry()
