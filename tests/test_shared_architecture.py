@@ -1,4 +1,10 @@
 import unittest
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from pixel_studio.library import ResourceLibrary
+from pixel_studio.shortcuts import event_key, event_binding, canonical, accepts_editor_shortcuts
 
 from pixel_studio.history import record, step
 from pixel_studio.project_format import project_type, versioned
@@ -36,6 +42,35 @@ class ProjectFormatTests(unittest.TestCase):
             project_type({"format_version": 999})
         with self.assertRaises(ValueError):
             project_type({"mode": "voxel", "project_type": "2D"})
+
+
+class ResourceTests(unittest.TestCase):
+    def test_legacy_and_shared_namespaces(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'voxel_library.json'
+            path.write_text(json.dumps({'colors': ['#abcdef'], 'templates': {'a': {}}, 'custom': 7}), encoding='utf-8')
+            library = ResourceLibrary(path)
+            self.assertEqual(library.for_mode('3D')['colors'], ['#abcdef'])
+            library.for_mode('2D')['templates']['test'] = {'sample': {}}
+            library.save()
+            restored = ResourceLibrary(path)
+            self.assertEqual(restored.for_mode('2D')['templates'], {'test': {'sample': {}}})
+            self.assertEqual(restored.for_mode('3D')['templates'], {'a': {}})
+            self.assertEqual(restored.data['custom'], 7)
+
+
+class ShortcutTests(unittest.TestCase):
+    def test_windows_physical_and_linux_key(self):
+        event = SimpleNamespace(keycode=90, keysym='Cyrillic_ya', state=4)
+        self.assertEqual(event_key(event, 'win32'), 'z')
+        event = SimpleNamespace(keycode=52, keysym='z', state=4)
+        self.assertEqual(event_key(event, 'linux'), 'z')
+        self.assertEqual(canonical('Control + z'), 'CTRL+Z')
+
+    def test_text_focus(self):
+        for name in ('Entry', 'TEntry', 'Text', 'TCombobox', 'TSpinbox'):
+            event = SimpleNamespace(widget=SimpleNamespace(winfo_class=lambda: name))
+            self.assertFalse(accepts_editor_shortcuts(event))
 
 
 if __name__ == "__main__":
