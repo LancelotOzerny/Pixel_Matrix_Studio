@@ -40,7 +40,7 @@ class SketchMixin:
             if self._workspace_layout['sketch_target'] == 'sidebar' and self._workspace_layout['sidebar'] == 'hidden':
                 self.set_panel_position('sidebar', 'right')
             if getattr(self, '_sketch_tabbed_active', False):
-                self.sketch_tabs.select(self.sketch_area)
+                self._select_panel_tab('sketch')
             self.sketch_panels[key].canvas.focus_set()
         else:
             self._choose_sketch(key)
@@ -105,12 +105,31 @@ class SketchMixin:
             return
         self._set_sketch(key, sketch)
 
-    def _raise_sketch_tab(self, event=None):
-        # The panes are siblings of Notebook (so they can also be split).
-        # Tk maps the selected pane but does not raise it above the Notebook.
-        selected = self.sketch_tabs.select()
-        if selected:
-            self.nametowidget(selected).lift()
+    def _select_panel_tab(self, key):
+        self._selected_panel_tab = key
+        if self._sketch_tabbed_active:
+            for pane in self.sketch_split.panes():
+                self.sketch_split.forget(pane)
+            self.sketch_split.add(self.sketch_area if key == 'sketch' else self.palette_controls,
+                                  stretch='always')
+        if key == 'sidebar':
+            self._show_palette()
+        self._update_panel_tab_headers()
+
+    def _update_panel_tab_headers(self):
+        tabbed = self._sketch_tabbed_active
+        self.sidebar_drag_handle.configure(
+            style='CardTitle.TLabel' if self._selected_panel_tab == 'sidebar' else 'Muted.TLabel')
+        self.grouped_sketch_handle.configure(
+            style='CardTitle.TLabel' if self._selected_panel_tab == 'sketch' else 'Muted.TLabel')
+        if tabbed:
+            self.grouped_sketch_handle.pack(side='left', padx=(3, 0))
+            self.sketch_drag_handle.pack_forget()
+        else:
+            self.grouped_sketch_handle.pack_forget()
+            if not self.sketch_drag_handle.winfo_manager():
+                self.sketch_drag_handle.pack(fill='x', padx=4, pady=3,
+                                             before=self.sketch_area.winfo_children()[-1]) if len(self.sketch_area.winfo_children()) > 1 and self.sketch_area.winfo_children()[-1].winfo_manager() == 'pack' else self.sketch_drag_handle.pack(fill='x', padx=4, pady=3)
 
     def _sync_sketch(self):
         from pixel_studio.ui.workspace.docking import dock_pair
@@ -127,21 +146,14 @@ class SketchMixin:
         previous = self._shown_sketch
         if signature != self._sketch_layout_signature or previous is not (panel if visible else None):
             self._sketch_layout_signature = signature
-            old_tab = self.sketch_tabs.select()
             if previous is not None and previous.winfo_exists():
                 previous.pack_forget()
-            for tab in self.sketch_tabs.tabs():
-                self.sketch_tabs.forget(tab)
             for pane in self.sketch_split.panes():
                 self.sketch_split.forget(pane)
             self._sketch_tabbed_active = tabbed
             if tabbed:
-                self.sketch_split.add(self.sketch_tabs, stretch='always')
-                self.sketch_tabs.add(self.palette_controls, text='Палитра / свойства')
-                self.sketch_tabs.add(self.sketch_area, text='Эскиз')
-                if old_tab == str(self.sketch_area):
-                    self.sketch_tabs.select(self.sketch_area)
-                self._raise_sketch_tab()
+                self.sketch_split.add(self.sketch_area if self._selected_panel_tab == 'sketch'
+                                      else self.palette_controls, stretch='always')
             elif attached:
                 self.sketch_split.configure(orient='horizontal' if position in ('left', 'right') else 'vertical')
                 if position in ('left', 'top'):
@@ -163,8 +175,9 @@ class SketchMixin:
             if visible:
                 panel = self._move_sketch_view(key, panel, self._sketch_host())
                 panel.pack(fill='both', expand=True)
-                if tabbed:
-                    self._raise_sketch_tab()
+            if not tabbed:
+                self._selected_panel_tab = 'sidebar'
+            self._update_panel_tab_headers()
             self._shown_sketch = panel if visible else None
             self._schedule_sketch_height_limit()
         self.refresh_sketch_tool()

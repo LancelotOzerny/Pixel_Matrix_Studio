@@ -57,10 +57,13 @@ class WorkspaceMixin:
         self.sketch_panels: dict[str, SketchPanel] = {}
         self._shown_sketch = None
         self._sketch_height_adjustment = None
-        self.sidebar_drag_handle = ttk.Label(self.palette_sidebar, text='⠿  Панели', cursor='fleur', style='Muted.TLabel')
-        self.sidebar_drag_handle.pack(fill='x', padx=4, pady=3)
+        self.panel_tab_bar = ttk.Frame(self.palette_sidebar)
+        self.panel_tab_bar.pack(fill='x', padx=4, pady=3)
+        self.sidebar_drag_handle = ttk.Label(self.panel_tab_bar, text='⠿  Палитра', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.sidebar_drag_handle.pack(side='left')
+        self.grouped_sketch_handle = ttk.Label(self.panel_tab_bar, text='⠿  Эскиз', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
         self.inspector_bar = ttk.Frame(self.palette_sidebar)
-        self.inspector_bar.pack(fill='x', pady=(4, 7))
+        # Only 3D has extra inspector actions; no empty bar in 2D.
         self.sketch_split = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
                                           sashwidth=9, sashrelief='flat', opaqueresize=True)
         self.sketch_split.pack(fill='both', expand=True)
@@ -69,11 +72,12 @@ class WorkspaceMixin:
         self.sketch_drag_handle = ttk.Label(self.sketch_area, text='⠿  Эскиз', cursor='fleur', style='Muted.TLabel')
         self.sketch_drag_handle.pack(fill='x', padx=4, pady=3)
         self.sketch_split.add(self.palette_controls, stretch='always')
-        self.sketch_tabs = ttk.Notebook(self.sketch_split)
-        self.sketch_tabs.bind('<<NotebookTabChanged>>', self._raise_sketch_tab, add='+')
+        self._selected_panel_tab = 'sidebar'
+        self._sketch_tabbed_active = False
         self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
                                         style='Selected.Inspector.TButton', command=self._show_palette)
-        self.palette_title.pack(side='left', padx=(0, 3))
+        # The draggable palette header replaces the redundant palette button.
+        self.palette_title.pack_forget()
         self.templates_button = ttk.Button(self.inspector_bar, text='Шаблоны', style='Inspector.TButton',
                                            command=lambda: self.active_voxel.show_templates(self.templates_button))
         self.properties_button = ttk.Button(self.inspector_bar, text='Свойства', style='Inspector.TButton',
@@ -204,6 +208,7 @@ class WorkspaceMixin:
                 previous.layer_card.pack_forget()
             self._shown_voxel = voxel
             if voxel is not None:
+                self.inspector_bar.pack(fill='x', pady=(4, 7), before=self.sketch_split)
                 self.templates_button.pack(side='left', padx=(0, 3))
                 self.properties_button.pack(side='left')
                 voxel.inspector.pack(fill='x')
@@ -211,6 +216,7 @@ class WorkspaceMixin:
                 self.zoom_label.configure(textvariable=voxel.zoom_percent)
                 self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
             else:
+                self.inspector_bar.pack_forget()
                 self.templates_button.pack_forget()
                 self.properties_button.pack_forget()
                 self.zoom_controls.pack_forget()

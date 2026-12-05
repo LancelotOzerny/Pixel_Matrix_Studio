@@ -33,6 +33,7 @@ class DockingMixin:
         self._dock_drag = None
         self._dock_preview_job = None
         self._bind_dock_handle(self.sidebar_drag_handle, 'sidebar', self.editor_panes)
+        self._bind_dock_handle(self.grouped_sketch_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.external_sketch_handle, 'sketch', self.reference_panes)
         self.reference_panes.bind('<ButtonRelease-1>', self._remember_sketch_size, add='+')
@@ -211,6 +212,10 @@ class DockingMixin:
             return
         panel, container, x, y, *_ = drag
         if abs(event.x_root-x)+abs(event.y_root-y) < 12:
+            if event.widget is self.sidebar_drag_handle:
+                self._select_panel_tab('sidebar')
+            elif event.widget is self.grouped_sketch_handle:
+                self._select_panel_tab('sketch')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
         if target == 'sidebar':
@@ -219,6 +224,15 @@ class DockingMixin:
             self._join_sidebar_to_sketch(position)
         else:
             geometry = self._geometry_string(rect) if position == 'floating' else None
+            if panel == 'sidebar' and self._sketch_tabbed_active:
+                layout = self._workspace_layout
+                self._capture_floating_geometry()
+                old_position = layout['sidebar']
+                if old_position == 'floating':
+                    layout['geometry']['sketch'] = layout['geometry'].get('sidebar', '320x440+80+80')
+                layout['sketch_target'] = 'editor'
+                layout['sketch_position'] = old_position
+                layout['sketch_tabbed'] = False
             self.set_panel_position(panel, position, geometry=geometry)
 
     def _float_panel(self, widget, key, title):
@@ -338,8 +352,7 @@ class DockingMixin:
             self._sketch_layout_signature = None
         self._sync_sketch()
         if position == 'tab':
-            self.sketch_tabs.select(self.sketch_area)
-            self._raise_sketch_tab()
+            self._select_panel_tab('sketch')
         self._persist_workspace()
 
     def _join_sidebar_to_sketch(self, position):
@@ -357,8 +370,7 @@ class DockingMixin:
         layout['sketch_tabbed'] = position == 'tab'
         self._apply_workspace()
         if position == 'tab':
-            self.sketch_tabs.select(self.palette_controls)
-            self._raise_sketch_tab()
+            self._select_panel_tab('sidebar')
         self._persist_workspace()
 
     def _remember_sketch_size(self, event):
