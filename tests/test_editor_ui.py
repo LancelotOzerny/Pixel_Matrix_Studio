@@ -507,5 +507,33 @@ class EditorUITests(unittest.TestCase):
         self.assertLessEqual(self.app.palette_panel.winfo_width(), 305)
 
 
+    def test_shared_history_window_and_scene_undo(self):
+        self.drag((0, 0), (1, 0))
+        self.app.show_history()
+        self.app.history_window.refresh()
+        self.assertEqual(self.app.history_window.listbox.size(), 2)
+        self.app.history_window.listbox.selection_clear(0, tk.END)
+        self.app.history_window.listbox.selection_set(0)
+        self.app.history_window.jump()
+        self.assertFalse(self.view.editor.dirty)
+        self.app.history_window.destroy()
+
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        before = len(voxel.scene_objects)
+        voxel.create_scene_object(0)
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        self.app.history_action('undo')
+        self.assertEqual(len(voxel.scene_objects), before)
+        self.app.history_action('redo')
+        self.assertEqual(len(voxel.scene_objects), before + 1)
+        old = voxel.world_offset
+        voxel.move_scene_selection((1, 0, 0))
+        self.app.history_action('undo')
+        self.assertEqual(voxel.world_offset, old)
+        self.assertFalse(self.errors)
+
+
 if __name__ == '__main__':
     unittest.main()
