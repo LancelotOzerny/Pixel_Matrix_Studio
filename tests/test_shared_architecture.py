@@ -67,6 +67,15 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual(event_key(event, 'linux'), 'z')
         self.assertEqual(canonical('Control + z'), 'CTRL+Z')
 
+    def test_russian_layout_linux(self):
+        for keysym, expected in [('Cyrillic_ya', 'z'), ('Cyrillic_YA', 'z'),
+                                 ('Cyrillic_es', 'c'), ('Cyrillic_em', 'v'),
+                                 ('Cyrillic_es', 'c'), ('Cyrillic_yeru', 's'),
+                                 ('Cyrillic_i', 'b'), ('Cyrillic_u', 'e'),
+                                 ('я', 'z'), ('Ы', 's'), ('Return', 'return')]:
+            event = SimpleNamespace(keycode=0, keysym=keysym, state=4)
+            self.assertEqual(event_key(event, 'linux'), expected)
+
     def test_text_focus(self):
         for name in ('Entry', 'TEntry', 'Text', 'TCombobox', 'TSpinbox'):
             event = SimpleNamespace(widget=SimpleNamespace(winfo_class=lambda: name))
