@@ -241,8 +241,8 @@ class EditorUITests(unittest.TestCase):
 
     def test_ctrl_n_opens_create_dialog(self):
         with patch.object(self.app, 'create_document') as create_document:
-            event = SimpleNamespace(keycode=78, state=4)
-            self.assertEqual(self.app._physical_shortcut(event), 'break')
+            event = SimpleNamespace(widget=self.view.canvas, keysym='n', keycode=78, state=4)
+            self.assertEqual(self.app._hotkey_pressed(event), 'break')
         create_document.assert_called_once()
 
     def test_resize_and_duplicate_document(self):
