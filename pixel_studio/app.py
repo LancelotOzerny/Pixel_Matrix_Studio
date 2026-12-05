@@ -823,8 +823,6 @@ class PixelStudioApp(tk.Tk):
         self._show_settings_category(category)
         window.update_idletasks()
         self._center_settings_window()
-        # Re-evaluate once the window manager has mapped and decorated the window.
-        window.after_idle(self._center_settings_window)
 
     def _center_settings_window(self) -> None:
         window = self.settings_window
@@ -833,17 +831,9 @@ class PixelStudioApp(tk.Tk):
         window.update_idletasks()
         target_x = self.winfo_rootx() + (self.winfo_width() - window.winfo_width()) // 2
         target_y = self.winfo_rooty() + (self.winfo_height() - window.winfo_height()) // 2
-        # wm_geometry coordinates describe the requested frame position.
-        # winfo_x/y can instead refer to the client origin under X11.
-        import re
-        position = re.search(r'([+-]\d+)([+-]\d+)$', window.wm_geometry())
-        if position is not None and window.winfo_ismapped():
-            x, y = map(int, position.groups())
-            x += target_x - window.winfo_rootx()
-            y += target_y - window.winfo_rooty()
-        else:
-            x, y = target_x, target_y
-        window.geometry(f'+{max(0, x)}+{max(0, y)}')
+        frame_x = window.winfo_rootx() - window.winfo_x()
+        frame_y = window.winfo_rooty() - window.winfo_y()
+        window.geometry(f'+{max(0, target_x - frame_x)}+{max(0, target_y - frame_y)}')
 
     def _scroll_settings_content(self, event):
         canvas = self._settings_content_canvas
