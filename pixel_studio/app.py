@@ -18,7 +18,7 @@ from .parser import PixelFormatError, load_document, save_document
 from .project_format import project_type
 from .library import ResourceLibrary
 from .history_panel import HistoryPanel
-from .shortcuts import canonical, event_binding, accepts_editor_shortcuts
+from .shortcuts import canonical, event_binding, event_key, accepts_editor_shortcuts
 from .settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from .settings_form import SettingsFormRenderer
 from .settings_schema import FieldType, all_fields, categories
@@ -152,25 +152,7 @@ class PixelStudioApp(tk.Tk):
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
-        self.bind_all('<Control-o>', lambda event: self.load_file())
-        self.bind_all('<Control-n>', lambda event: self.open_voxel_mode() if self.active_voxel else self.create_document())
-        self.bind_all('<Control-w>', lambda event: self.close_tab())
-        for sequence, action in {
-            '<Control-s>': self.save_file,
-            '<Control-Shift-S>': lambda: self.save_file(save_as=True),
-            '<Control-z>': lambda: self.history_action('undo'),
-            '<Control-y>': lambda: self.history_action('redo'),
-            '<Control-Shift-Z>': lambda: self.history_action('redo'),
-            '<Control-d>': lambda: self.viewport.finish(),
-            '<Control-c>': lambda: self.selection_action('copy'),
-            '<Control-x>': lambda: self.selection_action('cut'),
-            '<Control-v>': lambda: self.selection_action('paste'),
-            '<Return>': lambda: self.viewport.finish(),
-            '<Escape>': lambda: self.viewport.finish(cancel=True),
-        }.items():
-            self.bind(sequence, lambda event, action=action: (self.active_voxel.dispatch_key(event) if self.active_voxel else self._shortcut(action)) if accepts_editor_shortcuts(event) else None)
-        self.bind('<KeyPress>', self._physical_shortcut)
-        self.bind('<KeyPress>', self._hotkey_pressed, add='+')
+        self.bind('<KeyPress>', self._hotkey_pressed)
 
     def show_mode_menu(self,button,menu,index):
         voxel=self.active_voxel
@@ -382,30 +364,6 @@ class PixelStudioApp(tk.Tk):
             label = f'{path.name} — {path.parent}'
             self.recent_menu.add_command(label=label, command=lambda path=path: self.open_recent(path))
 
-    def _physical_shortcut(self, event):
-        if self.active_voxel or not accepts_editor_shortcuts(event):
-            return None
-        # Windows virtual key codes remain stable under Russian keyboard layouts.
-        if sys.platform != 'win32' or not event.state & 4:
-            return None
-        shift = bool(event.state & 1)
-        actions = {
-            83: lambda: self.save_file(save_as=shift),
-            90: lambda: self.history_action('redo' if shift else 'undo'),
-            89: lambda: self.history_action('redo'),
-            68: lambda: self.viewport.finish(),
-            79: self.load_file,
-            78: self.create_document,
-            87: self.close_tab,
-            67: lambda: self.selection_action('copy'),
-            88: lambda: self.selection_action('cut'),
-            86: lambda: self.selection_action('paste'),
-        }
-        action = actions.get(event.keycode)
-        if action:
-            return self._shortcut(action)
-        return None
-
     @staticmethod
     def _canonical_hotkey(value: str) -> str:
         return canonical(value)
@@ -416,8 +374,31 @@ class PixelStudioApp(tk.Tk):
     def _hotkey_pressed(self, event):
         if not accepts_editor_shortcuts(event):
             return None
-        if self.active_voxel:
-            return self.active_voxel.dispatch_key(event)
+        key = event_key(event)
+        voxel = self.active_voxel
+        if event.state & 4:
+            shift = bool(event.state & 1)
+            common = {
+                's': lambda: self.save_file(save_as=shift),
+                'z': lambda: self.history_action('redo' if shift else 'undo'),
+                'y': lambda: self.history_action('redo'),
+                'o': self.load_file,
+                'n': self.open_voxel_mode if voxel else self.create_document,
+                'w': self.close_tab,
+            }
+            if key in common:
+                return self._shortcut(common[key])
+        if voxel is not None:
+            return voxel.dispatch_key(event)
+        if event.state & 4:
+            actions = {'d': lambda: self.viewport.finish(),
+                       'c': lambda: self.selection_action('copy'),
+                       'x': lambda: self.selection_action('cut'),
+                       'v': lambda: self.selection_action('paste')}
+            if key in actions:
+                return self._shortcut(actions[key])
+        elif key in ('return', 'escape'):
+            return self._shortcut(lambda: self.viewport.finish(cancel=key == 'escape'))
         hotkey = self._event_hotkey(event)
         for action, binding in self.settings.hotkeys.items():
             if binding and self._canonical_hotkey(binding) == hotkey:
