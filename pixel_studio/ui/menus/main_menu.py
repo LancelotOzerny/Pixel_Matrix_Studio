@@ -103,6 +103,22 @@ class MenuMixin:
     def show_mode_menu(self,button,menu,index):
         voxel=self.active_voxel
         if not voxel:
+            if index == 2:
+                current = self._popup_menu()
+                for i in range(menu.index('end') + 1):
+                    kind = menu.type(i)
+                    if kind == 'separator':
+                        current.add_separator()
+                    elif kind == 'cascade':
+                        # Reuse the language submenu without changing its callbacks.
+                        current.add_cascade(label=menu.entrycget(i, 'label'), menu=menu.entrycget(i, 'menu'))
+                    elif kind == 'checkbutton':
+                        current.add_checkbutton(label=menu.entrycget(i, 'label'), variable=self.checkerboard_enabled, command=self.toggle_checkerboard)
+                    else:
+                        current.add_command(label=menu.entrycget(i, 'label'), command=lambda j=i: menu.invoke(j))
+                self.add_workspace_menu(current)
+                current.tk_popup(button.winfo_rootx(), button.winfo_rooty()+button.winfo_height())
+                return
             menu.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
             return
         current=self._popup_menu()
@@ -118,6 +134,7 @@ class MenuMixin:
         for label,action in groups[index]:
             current.add_command(label=label,command=action)
         if index==2:
+            self.add_workspace_menu(current)
             current.add_checkbutton(label='Сетка',variable=voxel.grid_enabled,command=voxel.schedule_draw)
         current.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
 
