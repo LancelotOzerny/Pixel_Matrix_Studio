@@ -4,9 +4,10 @@ from copy import deepcopy
 from pathlib import Path
 from pixel_studio.projects.serialization import save_json
 
-POSITIONS = ('left', 'right', 'top', 'bottom', 'hidden')
+POSITIONS = ('left', 'right', 'top', 'bottom', 'hidden', 'floating')
 DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
-           'widths': {'2D': 200, '3D': 320}, 'height': 220}
+           'widths': {'2D': 200, '3D': 320}, 'height': 220, 'hierarchy_width': 220, 'hierarchy_height': 220,
+           'geometry': {}, 'sketch_tabbed': False}
 
 def normalize(raw):
     raw = raw if isinstance(raw, dict) else {}
@@ -23,6 +24,18 @@ def normalize(raw):
                 result['widths'][mode] = max(180, min(1600, widths[mode]))
     if type(raw.get('height')) is int:
         result['height'] = max(120, min(1200, raw['height']))
+    for key in ('hierarchy_width', 'hierarchy_height'):
+        if type(raw.get(key)) is int:
+            result[key] = max(120, min(1600, raw[key]))
+    if type(raw.get('sketch_tabbed')) is bool:
+        result['sketch_tabbed'] = raw['sketch_tabbed']
+    geometry = raw.get('geometry')
+    if isinstance(geometry, dict):
+        import re
+        for key in ('sidebar', 'hierarchy'):
+            value = geometry.get(key)
+            if isinstance(value, str) and re.fullmatch(r'\d{2,4}x\d{2,4}[+-]\d{1,5}[+-]\d{1,5}', value):
+                result['geometry'][key] = value
     return result
 
 class WorkspaceStore:
