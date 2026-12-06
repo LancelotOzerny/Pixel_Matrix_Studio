@@ -275,6 +275,9 @@ class WorkspaceMixin:
         panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
         self._apply_tools()
+        self._update_pixel_palette_and_status()
+
+    def _update_pixel_palette_and_status(self):
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:

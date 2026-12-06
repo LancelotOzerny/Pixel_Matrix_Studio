@@ -99,20 +99,27 @@ class Editor:
             shift = self._grow_to_include(points)
             if shift is None:
                 return
-            points = [(x + shift[0], y + shift[1]) for x, y in points]
+            if shift != (0, 0):
+                points = [(x + shift[0], y + shift[1]) for x, y in points]
         doc = self.document
-        coordinates = [(x, y) for x, y in points if 0 <= x < doc.width and 0 <= y < doc.height]
-        if not any(doc.palette[doc.pixels[y][x]] != color for x, y in coordinates):
-            return
-        rows = [list(row) for row in doc.pixels]
-        palette = dict(doc.palette)
+        changed_rows = {}
+        palette = doc.palette
         symbol = None
-        for x, y in coordinates:
-            if palette[rows[y][x]] != color:
+        for x, y in points:
+            if 0 <= x < doc.width and 0 <= y < doc.height and doc.palette[doc.pixels[y][x]] != color:
                 if symbol is None:
+                    palette = dict(doc.palette)
                     symbol = self._symbol(palette, color)
-                rows[y][x] = symbol
-        self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
+                if y not in changed_rows:
+                    changed_rows[y] = list(doc.pixels[y])
+                changed_rows[y][x] = symbol
+        if not changed_rows:
+            return
+
+        rows = list(doc.pixels)
+        for y, row in changed_rows.items():
+            rows[y] = ''.join(row)
+        self.document = replace(doc, palette=palette, pixels=tuple(rows))
 
     def stroke(self, start, end, color):
         self._apply(line_points(start, end), color)

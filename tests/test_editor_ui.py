@@ -621,6 +621,71 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.view.zoom, zoom)
         self.assertFalse(self.errors)
 
+    def test_free_grid_is_world_aligned_and_covers_the_view(self):
+        self.app.resize_document(4, 3, mode='dynamic')
+        view = self.view
+        view.set_grid(4, 3, '#aaa')
+
+        def lines():
+            return [view.canvas.coords(item) for item in view.canvas.find_withtag('grid')]
+
+        initial = lines()
+        self.assertIn([initial[0][0], 0, initial[0][0], view.canvas.winfo_height()], initial)
+        self.assertTrue(any(x0 == 0 and x1 == view.canvas.winfo_width() and y0 == y1
+                            for x0, y0, x1, y1 in initial))
+
+        outside = self.event(-2, -1)
+        view._press(outside)
+        view._release(outside)
+        self.assertEqual(self.app.document.canvas_origin, (-2, -1))
+        self.assertEqual(lines(), initial)
+
+        view._start_pan(SimpleNamespace(x=100, y=100))
+        view._pan(SimpleNamespace(x=137, y=125))
+        view._end_pan(SimpleNamespace(x=137, y=125))
+        self.assertNotEqual(lines(), initial)
+        view._change_zoom(2)
+        self.app.geometry('950x660')
+        self.app.update()
+
+        x, y = view.canvas.coords(view._image_item)
+        ox, oy = self.app.document.canvas_origin
+        world_x, world_y = x - ox * view.zoom, y - oy * view.zoom
+        for x0, y0, x1, y1 in lines():
+            if x0 == x1:
+                self.assertAlmostEqual((x0 - world_x) / (4 * view.zoom),
+                                       round((x0 - world_x) / (4 * view.zoom)))
+                self.assertEqual((y0, y1), (0, view.canvas.winfo_height()))
+            else:
+                self.assertAlmostEqual((y0 - world_y) / (3 * view.zoom),
+                                       round((y0 - world_y) / (3 * view.zoom)))
+                self.assertEqual((x0, x1), (0, view.canvas.winfo_width()))
+
+    def test_large_stroke_reuses_checker_grid_and_rgba_cache(self):
+        self.app._create_project('2D', 'dynamic', (200, 518))
+        self.app.geometry('1200x850')
+        self.app.update()
+        self.view = view = self.app.viewport
+        view._change_zoom(3)
+        checker = view.canvas.find_withtag('checker')
+        grid = view.canvas.find_withtag('grid')
+        preview = view._preview
+        rows = view.editor.document.pixels
+        self.assertEqual(len(checker), 1)
+        with patch.object(type(view.editor.document), 'to_image', side_effect=AssertionError('full rebuild')):
+            self.drag((98, 259), (104, 259))
+            self.app.select_tool('eraser')
+            self.drag((98, 259), (98, 259))
+        self.assertIs(view._preview, preview)
+        self.assertEqual(view.canvas.find_withtag('checker'), checker)
+        self.assertEqual(view.canvas.find_withtag('grid'), grid)
+        self.assertIs(view.editor.document.pixels[260], rows[260])
+        self.assertEqual(view._original.getpixel((104, 259)), BLACK)
+        self.assertEqual(view._original.getpixel((98, 259)), TRANSPARENT)
+        left, top, _, _ = view._visible_box
+        self.assertTrue(view.tk.getboolean(view.tk.call(
+            str(preview), 'transparency', 'get', (98 - left) * view.zoom, (259 - top) * view.zoom)))
+
     def test_pixel_crop_confirmation_can_cancel(self):
         from tkinter import ttk
         from pixel_studio.localization import tr

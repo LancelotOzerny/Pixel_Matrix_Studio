@@ -242,7 +242,7 @@ class ProjectMixin:
         viewport.editor = Editor(document)
         viewport.tool = self.active_tool
         viewport.color = self.current_color
-        viewport.on_change = lambda: self._editor_changed(viewport)
+        viewport.on_change = lambda: self._editor_changed(viewport, refresh_workspace=False)
         viewport.on_color = self.select_color
         viewport.on_palette_pick = self.pick_palette_color
         viewport.on_selection_menu = lambda event: self.show_selection_menu(viewport, event)
@@ -282,7 +282,7 @@ class ProjectMixin:
             return
         self._tab_changed()
 
-    def _editor_changed(self, viewport):
+    def _editor_changed(self, viewport, *, refresh_workspace=True):
         key = str(viewport)
         if key not in self.tabs:
             return
@@ -290,9 +290,14 @@ class ProjectMixin:
         document = editor.document
         self.tabs[key] = (document, viewport)
         name = document.source.name if document.source else document.name
-        self.notebook.tab(key, text=name + (' *' if editor.dirty or self.sketch_is_dirty(key) else ''))
+        title = name + (' *' if editor.dirty or self.sketch_is_dirty(key) else '')
+        if self.notebook.tab(key, 'text') != title:
+            self.notebook.tab(key, text=title)
         if self.viewport is viewport:
-            self._tab_changed()
+            if refresh_workspace:
+                self._tab_changed()
+            else:
+                self._update_pixel_palette_and_status()
 
     def save_file(self, save_as=False, tab_id=None):
         key=tab_id or self.notebook.select()

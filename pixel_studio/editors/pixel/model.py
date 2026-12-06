@@ -30,3 +30,15 @@ class PixelDocument:
         image = Image.new("RGBA", (self.width, self.height))
         image.putdata([self.palette[symbol] for row in self.pixels for symbol in row])
         return image
+
+    def update_image(self, image: Image.Image, previous: "PixelDocument") -> Image.Image:
+        """Update cached RGBA rows when their symbols keep the same meaning."""
+        if (image.size != (self.width, self.height)
+                or any(self.palette.get(symbol) != color for symbol, color in previous.palette.items())):
+            return self.to_image()
+        colors = {symbol: bytes(color) for symbol, color in self.palette.items()}
+        for y, (old, new) in enumerate(zip(previous.pixels, self.pixels)):
+            if old != new:
+                row = Image.frombytes("RGBA", (self.width, 1), b"".join(colors[symbol] for symbol in new))
+                image.paste(row, (0, y))
+        return image
