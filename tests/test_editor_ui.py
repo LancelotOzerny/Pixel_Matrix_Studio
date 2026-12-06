@@ -340,6 +340,18 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.document.width, 2)
         self.assertEqual(self.app.document.height, 1)
 
+    def test_tool_panel_disposal_is_idempotent(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        panel = voxel.floating_tools
+        self.app.set_panel_position('tools', 'right')
+        self.app.update()
+        panel.destroy()
+        panel.destroy()
+        self.assertFalse(panel.winfo_exists())
+        self.assertFalse(self.errors)
+
     def test_tools_are_real_dock_panes(self):
         panel = self.app.tool_panel
         for position in ('left', 'right', 'top', 'bottom'):

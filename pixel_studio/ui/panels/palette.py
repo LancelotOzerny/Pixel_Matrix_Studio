@@ -69,7 +69,7 @@ class PalettePanel(ttk.Frame):
         self.current.bind('<Configure>', self._resize_current)
         controls = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
         controls.pack(fill='x', padx=10, pady=(8, 0))
-        self.hex_value = tk.StringVar()
+        self.hex_value = tk.StringVar(master=self)
         self.hex_entry = ttk.Entry(controls, textvariable=self.hex_value, width=9)
         self.hex_entry.pack(side='left', fill='x', expand=True)
         self.hex_entry.bind('<Return>', self._commit_hex)
@@ -105,10 +105,9 @@ class PalettePanel(ttk.Frame):
             widget.bind('<MouseWheel>', self._scroll_colors)
             widget.bind('<Button-4>', self._scroll_colors)
             widget.bind('<Button-5>', self._scroll_colors)
-    @staticmethod
-    def _load_icon(filename):
+    def _load_icon(self, filename):
         root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
-        return load_tool_icon(root / 'assets' / 'icons' / filename, 18)
+        return load_tool_icon(root / 'assets' / 'icons' / filename, 18, master=self)
 
     def refresh_theme(self):
         self._icons = [self._load_icon('eyedropper.png'), self._load_icon('color-picker.png')]

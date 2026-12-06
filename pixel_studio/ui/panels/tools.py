@@ -77,6 +77,7 @@ class FloatingToolPanel(tk.Frame):
         self._position = (11, 16)
         self._anchor = 'free'
         self._grid_positions = {}
+        self._destroying = False
         self._drag_origin = None
         self.drag_handlers = None
         self.content.bind('<Configure>', self._layout)
@@ -110,6 +111,13 @@ class FloatingToolPanel(tk.Frame):
             self.place_forget()
 
     def destroy(self):
+        # The panel is owned by tool_panes, but its voxel document also
+        # disposes it. Tk may already have taken a snapshot of its children.
+        if self._destroying:
+            return
+        self._destroying = True
+        if not self.winfo_exists():
+            return
         self.detach()
         super().destroy()
 
