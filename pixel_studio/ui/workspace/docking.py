@@ -678,7 +678,7 @@ class DockingMixin:
         self._tool_dock_signature = signature
         if old is not None and old.winfo_exists():
             old.set_visible(False)
-            if str(old) in self.tool_panes.panes():
+            if str(old) in tuple(map(str, self.tool_panes.panes())):
                 self.tool_panes.forget(old)
             if old.winfo_toplevel() == old:
                 old.tk.call('wm', 'forget', old._w)

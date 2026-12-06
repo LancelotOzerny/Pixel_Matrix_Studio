@@ -212,7 +212,7 @@ class SketchMixin:
             chrome = self.winfo_height() - self.sketch_split.winfo_height()
             self.minsize(650, max(400, chrome + minimum + 65))
         else:
-            if str(self.palette_controls) in self.sketch_split.panes():
+            if str(self.palette_controls) in tuple(map(str, self.sketch_split.panes())):
                 self.sketch_split.paneconfigure(self.palette_controls, minsize=0)
             self.minsize(650, 400)
         self._sketch_height_adjustment = None

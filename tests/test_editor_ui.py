@@ -357,7 +357,7 @@ class EditorUITests(unittest.TestCase):
         for position in ('left', 'right', 'top', 'bottom'):
             self.app.set_panel_position('tools', position)
             self.app.update()
-            self.assertIn(str(panel), self.app.tool_panes.panes())
+            self.assertIn(str(panel), tuple(map(str, self.app.tool_panes.panes())))
             self.assertEqual(panel.winfo_manager(), 'panedwindow')
             self.assertTrue(panel.winfo_ismapped())
         self.app.set_panel_position('tools', 'floating')
@@ -370,8 +370,8 @@ class EditorUITests(unittest.TestCase):
         self.app.open_voxel_mode()
         self.app.update()
         voxel_panel = self.app.active_voxel.floating_tools
-        self.assertIn(str(voxel_panel), self.app.tool_panes.panes())
-        self.assertNotIn(str(panel), self.app.tool_panes.panes())
+        self.assertIn(str(voxel_panel), tuple(map(str, self.app.tool_panes.panes())))
+        self.assertNotIn(str(panel), tuple(map(str, self.app.tool_panes.panes())))
         self.assertFalse(self.errors)
 
     def test_viewport_resize_preserves_camera_offset(self):
