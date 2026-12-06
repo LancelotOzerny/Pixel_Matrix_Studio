@@ -1,4 +1,5 @@
 ﻿import json
+import math
 import sys
 from dataclasses import replace
 import tkinter as tk
@@ -762,6 +763,70 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(voxel.canvas_bounds, old_bounds)
         self.assertEqual(voxel.scene_geometry().heights[(-1, 0, 0)], 2)
         self.assertFalse(self.errors)
+
+    def test_voxel_zoom_out_expands_with_geometry_without_recentering(self):
+        self.app._create_project('3D', 'dynamic', (16, 16, 16))
+        self.app.update()
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        target = voxel.target
+        self.assertEqual(voxel.view_radius, 16)
+        voxel.scale(0.01)
+        self.assertAlmostEqual(voxel.view_distance, 16)
+
+        for x in range(8):
+            voxel.apply_at(((x, 0, 0), (1, 0, 0)), '1', '#ff0000')
+        self.assertEqual(voxel.view_radius, 18)
+        self.assertAlmostEqual(voxel.view_distance, 16)
+        voxel.scale(0.01)
+        self.assertAlmostEqual(voxel.view_distance, 18)
+        self.assertEqual(voxel.target, target)
+
+        for x in range(8, 30):
+            voxel.apply_at(((x, 0, 0), (1, 0, 0)), '1', '#ff0000')
+        if voxel._pending_draw is not None:
+            voxel.after_cancel(voxel._pending_draw)
+        voxel.draw()
+        self.assertAlmostEqual(float(self.app.zoom_scale.cget('from')),
+                               math.log(voxel.minimum_zoom))
+        voxel.set_zoom(self.app.zoom_scale.cget('from'))
+        self.assertEqual(voxel.view_radius, 50)
+        self.assertAlmostEqual(voxel.view_distance, 50)
+        self.assertEqual(voxel.target, target)
+
+    def test_fixed_voxel_zoom_uses_configured_size_before_edit(self):
+        self.app._create_project('3D', 'fixed', (24, 4, 4))
+        self.app.update()
+        voxel = self.app.active_voxel
+        self.assertEqual(len(voxel.voxels), 1)
+        self.assertEqual(voxel.view_radius, 48)
+        self.assertEqual(voxel.target, (12, 2, 2))
+        voxel.scale(0.01)
+        self.assertAlmostEqual(voxel.view_distance, 48)
+        self.app.update()
+        if voxel._pending_draw is not None:
+            voxel.after_cancel(voxel._pending_draw)
+        voxel.draw()
+        from PIL import ImageColor
+        from pixel_studio.theme import ACCENT
+        self.assertIn(ImageColor.getrgb(ACCENT), voxel._scene_cache[1].getdata())
+
+    def test_fixed_bounds_draw_partial_edges_when_camera_is_inside(self):
+        from unittest.mock import Mock
+
+        self.app._create_project('3D', 'fixed', (4, 4, 4))
+        self.app.update()
+        voxel = self.app.active_voxel
+        painter = Mock()
+        projected = []
+        def project(point):
+            projected.append(point)
+            return point[1], point[2]
+        voxel.draw_canvas_bounds(painter, project, (1, 1, 1), (1, 0, 0))
+        self.assertEqual(painter.line.call_count, 8)
+        self.assertTrue(all(x <= 0.9 + 1e-9 for x, _, _ in projected))
+        self.assertTrue(any(abs(x - 0.9) < 1e-9 for x, _, _ in projected))
 
 
 if __name__ == '__main__':

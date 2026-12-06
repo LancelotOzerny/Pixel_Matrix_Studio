@@ -291,8 +291,11 @@ class SceneMixin:
             self.scene_structure_changed()
 
     def scene_selection_bounds(self):
+        return self.scene_extent(self.selected_scene_indices())
+
+    def scene_extent(self, indices=None):
         self.store_scene_object()
-        objects = [self.scene_objects[i] for i in self.selected_scene_indices()]
+        objects = self.scene_objects if indices is None else [self.scene_objects[i] for i in indices]
         if not objects:
             return None
         low = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))

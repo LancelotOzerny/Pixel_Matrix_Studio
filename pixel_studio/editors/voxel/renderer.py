@@ -30,6 +30,20 @@ from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
+def clip_segment_to_near_plane(start, end, camera, view, near):
+    depths = [sum((eye - coord) * axis for eye, coord, axis in zip(camera, point, view))
+              for point in (start, end)]
+    if max(depths) < near:
+        return None
+    if depths[0] < near:
+        amount = (near - depths[0]) / (depths[1] - depths[0])
+        start = tuple(a + (b - a) * amount for a, b in zip(start, end))
+    elif depths[1] < near:
+        amount = (near - depths[1]) / (depths[0] - depths[1])
+        end = tuple(b + (a - b) * amount for a, b in zip(start, end))
+    return start, end
+
+
 class RendererMixin:
     def draw_move_axes(self, project, in_front, quality):
         self.canvas.delete('move_axes')
@@ -157,12 +171,12 @@ class RendererMixin:
         step=self.grid_step.get()
         # Anchor the grid to world coordinates, not to the active object's bounds.
         world_target = tuple(self.target[i] + self.world_offset[i] for i in range(3))
-        radius = max(24 * step, self.camera_distance / self.zoom * 5)
+        radius = max(24 * step, self.view_distance / max(1.0, self.zoom) * 5)
         grid_step = step * max(1, math.ceil(radius / (150 * step)))
         low = [math.floor((world_target[i] - radius) / grid_step) * grid_step for i in range(3)]
         high = [math.ceil((world_target[i] + radius) / grid_step) * grid_step for i in range(3)]
         # Clip at the near plane before perspective projection.
-        near = max(0.1, self.camera_distance * 0.25)
+        near = max(0.1, self.view_distance * 0.25)
         for axis,other in ((a,b),(b,a)):
             for k in range(low[axis], high[axis] + 1, grid_step):
                 p=[0,0,0]
@@ -171,20 +185,12 @@ class RendererMixin:
                 p[other], q[other] = low[other], high[other]
                 points = [tuple(v[i] - self.world_offset[i] - self.size[i] / 2
                                 for i in range(3)) for v in (p,q)]
-                if self._axis_view is not None:
+                if self._axis_view is None:
+                    points = clip_segment_to_near_plane(*points, camera, view, near)
+                if points is not None:
                     painter.line([project(point) for point in points], fill=self.grid_color, width=1)
-                    continue
-                depths = [sum((camera[i] - point[i]) * view[i] for i in range(3)) for point in points]
-                if max(depths) < near:
-                    continue
-                for index, depth in enumerate(depths):
-                    if depth < near:
-                        amount = (near - depth) / (depths[1 - index] - depth)
-                        start, end = points[index], points[1 - index]
-                        points[index] = tuple(x + (y - x) * amount for x,y in zip(start,end))
-                painter.line([project(point) for point in points], fill=self.grid_color, width=1)
 
-    def draw_canvas_bounds(self, painter, project, in_front):
+    def draw_canvas_bounds(self, painter, project, camera, view):
         bounds = self.canvas_bounds
         if bounds['mode'] != 'fixed':
             return
@@ -197,8 +203,10 @@ class RendererMixin:
                 other = index ^ bit
                 if index < other:
                     edge = vertex, vertices[other]
-                    if in_front(edge):
-                        painter.line([project(point) for point in edge], fill=ACCENT, width=1)
+                    if self._axis_view is None:
+                        edge = clip_segment_to_near_plane(*edge, camera, view, 0.1)
+                    if edge is not None:
+                        painter.line([project(point) for point in edge], fill=ACCENT, width=2)
 
     def draw_axes(self, height, right, down):
         self.canvas.delete('axes')
@@ -284,12 +292,12 @@ class RendererMixin:
         if cw<2 or ch<2:
             return
         faces=self.mesh()
-        # Perspective orbit camera. Keep the camera outside the bounding sphere.
+        # Zooming out moves the orbit camera. Zooming in narrows the lens.
         a,b=math.cos(self.angle),math.sin(self.angle)
         s,t=math.sin(self.elevation),math.cos(self.elevation)
         vx,vy,vz=b*t,a*t,s
-        distance=self.camera_distance
-        focal=min(cw,ch)*1.18*self.zoom
+        distance = self.view_distance
+        focal = min(cw, ch) * 1.18 * max(1.0, self.zoom)
         center_offset=tuple(self.target[i]-self.size[i]/2 for i in range(3))
         camera=tuple(center_offset[i]+(vx,vy,vz)[i]*distance for i in range(3))
         right, down, view = (a,-b,0), (s*b,s*a,-t), (vx,vy,vz)
@@ -326,7 +334,7 @@ class RendererMixin:
                     lambda value: max(0, 205 - value * 2)).resize((iw, ih))
                 image = Image.composite(background, image, fade)
                 painter = ImageDraw.Draw(image)
-            self.draw_canvas_bounds(painter, project, in_front)
+            self.draw_canvas_bounds(painter, project, camera, view)
             visible=[]
             for axis,sign,pts,center,fill in faces:
                 if sign*toward_camera(axis, center)<=1e-8 or not in_front(pts):
@@ -415,6 +423,7 @@ class RendererMixin:
         self.view_gizmo.draw(right, down, view)
         self.undo_button.state(['!disabled' if self.undo_stack else 'disabled'])
         self.redo_button.state(['!disabled' if self.redo_stack else 'disabled'])
+        self.parent._sync_voxel_zoom_range(self)
         self.zoom_slider.set(math.log(self.zoom))
         self.zoom_percent.set(f'{self.zoom:.0%}')
         self.status.set(f'{w} × {d} × {h}   │   Вокселей: {self._voxel_count}   │   '

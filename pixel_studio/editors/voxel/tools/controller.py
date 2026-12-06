@@ -286,7 +286,6 @@ class ToolsMixin:
         self.size, self.voxels, self.world_offset = size, voxels, offset
         self.canvas_bounds = bounds
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
-        self.limit_camera()
         self.selected_cell=None
         self.selection.clear()
         self.dirty=True

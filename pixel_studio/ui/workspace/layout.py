@@ -1,3 +1,4 @@
+import math
 import tkinter as tk
 import json
 import random
@@ -238,6 +239,7 @@ class WorkspaceMixin:
                 voxel.inspector.pack(fill='x')
                 self.zoom_controls.pack(side='right', padx=(0, 10), before=self.status_label)
                 self.zoom_label.configure(textvariable=voxel.zoom_percent)
+                self._sync_voxel_zoom_range(voxel)
                 self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
             else:
                 self.inspector_bar.pack_forget()
@@ -276,6 +278,14 @@ class WorkspaceMixin:
         self.tool_panel.attach(self.viewport.canvas)
         self._apply_tools()
         self._update_pixel_palette_and_status()
+
+    def _sync_voxel_zoom_range(self, voxel):
+        if self.active_voxel is voxel:
+            lower = math.log(min(voxel.minimum_zoom, voxel.zoom))
+            upper = math.log(voxel.MAX_ZOOM)
+            if (float(self.zoom_scale.cget('from')) != lower or
+                    float(self.zoom_scale.cget('to')) != upper):
+                self.zoom_scale.configure(from_=lower, to=upper)
 
     def _update_pixel_palette_and_status(self):
         document = self.document
