@@ -191,7 +191,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             parent._bind_dock_handle(self.hierarchy_drag_handle, 'hierarchy', self.scene_panes)
             self.scene_panes.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: parent._remember_hierarchy_size(self)) if self.scene_panes.identify(e.x, e.y) else None, add='+')
             parent._apply_hierarchy(self)
-            self.floating_tools.set_visible(parent._workspace_layout['tools'])
+            parent._configure_tool_placement(self.floating_tools, '3D')
         for widget in (self.canvas, self.hierarchy_tree):
             widget.bind('<Tab>', lambda event: self.toggle_scene_mode())
 

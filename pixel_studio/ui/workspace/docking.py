@@ -176,6 +176,13 @@ class DockingMixin:
     def _relative_target(self, drag, x, y):
         panel = drag[0]
         history = self.history_window
+        if panel == 'sidebar' and self.active_voxel is not None:
+            hierarchy = self.active_voxel.hierarchy_panel
+            if self._inside(self.grouped_hierarchy_handle, x, y):
+                widget = self.palette_sidebar
+                return 'tab', 'hierarchy', (widget.winfo_rootx(), widget.winfo_rooty(), widget.winfo_width(), widget.winfo_height())
+            if self._inside(hierarchy, x, y):
+                return self._panel_drop_target(hierarchy, 'hierarchy', x, y)
         if panel == 'sidebar' and history is not None and history.winfo_exists():
             if self._inside(self.grouped_history_handle, x, y):
                 widget = self.palette_sidebar
@@ -250,7 +257,9 @@ class DockingMixin:
                 self._select_panel_tab('history')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
-        if target == 'history':
+        if target == 'hierarchy':
+            self._join_sidebar_to_hierarchy(position)
+        elif target == 'history':
             self._join_sidebar_to_history(position)
         elif target == 'history_sidebar':
             self.set_history_group(position)
@@ -502,6 +511,27 @@ class DockingMixin:
             self._select_panel_tab('hierarchy')
         self._persist_workspace()
 
+    def _join_sidebar_to_hierarchy(self, position):
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        if layout['hierarchy_target'] == 'editor':
+            self._detach_sidebar_members()
+            old_position = layout['hierarchy']
+            layout['sidebar'] = old_position
+            if old_position == 'floating':
+                layout['geometry']['sidebar'] = layout['geometry'].get('hierarchy',
+                    self._geometry_string((self.winfo_rootx()+80, self.winfo_rooty()+80, 320, 440)))
+            elif old_position in ('left', 'right'):
+                layout['widths']['3D'] = layout['hierarchy_width']
+            elif old_position in ('top', 'bottom'):
+                layout['height'] = layout['hierarchy_height']
+        layout['hierarchy_target'] = 'sidebar'
+        layout['hierarchy_relative'] = OPPOSITE[position]
+        self._hierarchy_group_signature = None
+        self._apply_workspace()
+        self._select_panel_tab('sidebar')
+        self._persist_workspace()
+
     def _sync_hierarchy_group(self):
         layout = self._workspace_layout
         voxel = self.active_voxel
@@ -608,11 +638,21 @@ class DockingMixin:
         if voxel is not None and voxel.hierarchy_panel.winfo_toplevel() != voxel.hierarchy_panel:
             self._apply_hierarchy(voxel)
 
+    def _configure_tool_placement(self, panel, mode):
+        layout = self._workspace_layout
+        panel.on_position_changed = lambda anchor, xy: self._remember_tool_placement(mode, anchor, xy)
+        panel.set_placement(layout['tool_anchor'], layout['tool_xy'][mode])
+        panel.set_visible(layout['tools'])
+
+    def _remember_tool_placement(self, mode, anchor, xy):
+        self._workspace_layout['tool_anchor'] = anchor
+        self._workspace_layout['tool_xy'][mode] = list(xy)
+        self._persist_workspace()
+
     def _apply_tools(self):
-        visible = self._workspace_layout['tools']
-        self.tool_panel.set_visible(visible)
+        self._configure_tool_placement(self.tool_panel, '2D')
         for voxel in self.voxel_tabs.values():
-            voxel.floating_tools.set_visible(visible)
+            self._configure_tool_placement(voxel.floating_tools, '3D')
 
     def _persist_workspace(self):
         self._capture_floating_geometry()

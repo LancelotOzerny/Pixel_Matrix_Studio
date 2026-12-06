@@ -84,3 +84,21 @@ class WorkspaceTests(unittest.TestCase):
             drop = DockingMixin._panel_drop_target(panel, 'history', *point)
             self.assertEqual(drop[:2], (expected, 'history'))
             self.assertEqual(OPPOSITE[OPPOSITE[expected]], expected)
+
+    def test_tool_edge_anchors(self):
+        from pixel_studio.ui.panels.tools import FloatingToolPanel
+        for point, expected in [((2, 200), 'left'), ((798, 200), 'right'),
+                                ((400, 3), 'top'), ((400, 397), 'bottom'),
+                                ((400, 200), 'free'), ((-10, 200), 'free')]:
+            self.assertEqual(FloatingToolPanel.edge_at(*point, 800, 400), expected)
+
+    def test_tool_position_persistence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'workspaces.json'
+            store = WorkspaceStore(path)
+            layout = store.current()
+            layout['tool_anchor'] = 'right'
+            layout['tool_xy'] = {'2D': [0, 40], '3D': [20, 70]}
+            store.save_as('Tools', layout)
+            self.assertEqual(WorkspaceStore(path).current()['tool_xy'], layout['tool_xy'])
+            self.assertEqual(WorkspaceStore(path).current()['tool_anchor'], 'right')

@@ -72,6 +72,8 @@ class FloatingToolPanel(tk.Canvas):
         self._target = None
         self._resize_binding = None
         self._position = (11, 16)
+        self._anchor = 'free'
+        self.on_position_changed = None
         self._drag_origin = None
         self.content.bind('<Configure>', self._layout)
         self.tag_bind('handle', '<ButtonPress-1>', self._start_drag)
@@ -130,6 +132,19 @@ class FloatingToolPanel(tk.Canvas):
         self.create_line(width / 2 - 8, 9, width / 2 + 8, 9, fill=MUTED, tags='handle')
         self._place()
 
+    @staticmethod
+    def edge_at(x, y, width, height, margin=24):
+        if not (0 <= x < width and 0 <= y < height):
+            return 'free'
+        distances = {'left': x, 'right': width-x, 'top': y, 'bottom': height-y}
+        side = min(distances, key=distances.get)
+        return side if distances[side] <= margin else 'free'
+
+    def set_placement(self, anchor, xy):
+        self._anchor = anchor
+        self._position = tuple(xy)
+        self._place()
+
     def _place(self, event=None):
         if self._target is None or not self._visible:
             return
@@ -140,6 +155,14 @@ class FloatingToolPanel(tk.Canvas):
         # Wait for layout before constraining the initial position.
         if self._target.winfo_width() <= 1 or self._target.winfo_height() <= 1:
             return
+        if self._anchor == 'left':
+            x = 0
+        elif self._anchor == 'right':
+            x = max(0, self._target.winfo_width()-width)
+        elif self._anchor == 'top':
+            y = 0
+        elif self._anchor == 'bottom':
+            y = max(0, self._target.winfo_height()-height)
         self._position = (x, y)
         self.place(in_=self._target, x=x, y=y)
         tk.Misc.lift(self)
@@ -151,8 +174,20 @@ class FloatingToolPanel(tk.Canvas):
         if self._drag_origin is None:
             return
         x, y, panel_x, panel_y = self._drag_origin
+        if abs(event.x_root-x)+abs(event.y_root-y) < 6:
+            return
+        self._anchor = 'free'
         self._position = (panel_x + event.x_root - x, panel_y + event.y_root - y)
         self._place()
 
     def _end_drag(self, event):
+        origin = self._drag_origin
         self._drag_origin = None
+        if origin is None or self._target is None or abs(event.x_root-origin[0])+abs(event.y_root-origin[1]) < 6:
+            return
+        self._anchor = self.edge_at(event.x_root-self._target.winfo_rootx(),
+                                    event.y_root-self._target.winfo_rooty(),
+                                    self._target.winfo_width(), self._target.winfo_height())
+        self._place()
+        if self.on_position_changed is not None:
+            self.on_position_changed(self._anchor, self._position)

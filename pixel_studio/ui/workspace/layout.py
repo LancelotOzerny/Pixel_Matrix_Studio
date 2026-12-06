@@ -253,6 +253,7 @@ class WorkspaceMixin:
             panel.on_color_dialog=voxel.choose_edit_color
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
+            self._configure_tool_placement(voxel.floating_tools, '3D')
             voxel.canvas.focus_set()
             return
         panel.include_transparent=True
@@ -263,6 +264,7 @@ class WorkspaceMixin:
         panel.on_eyedropper=self.activate_eyedropper
         panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
+        self._configure_tool_placement(self.tool_panel, '2D')
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:
