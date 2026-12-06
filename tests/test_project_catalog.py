@@ -77,6 +77,13 @@ class StartPageTests(unittest.TestCase):
         self.page = self.app.start_page
 
     def test_start_navigation_search_resize_and_theme(self):
+        screen_width, screen_height = self.app.winfo_screenwidth(), self.app.winfo_screenheight()
+        width = self.app.winfo_width()
+        height = self.app.winfo_height()
+        self.assertEqual(width, max(650, int(min(1440, int(screen_width * .94)) * .8)))
+        self.assertEqual(height, max(400, int(min(880, int(screen_height * .88)) * .8)))
+        self.assertTrue(self.app.geometry().endswith(
+            f'+{max(0, (screen_width - width) // 2)}+{max(0, (screen_height - height) // 2)}'))
         self.assertTrue(self.page.winfo_ismapped())
         self.assertFalse(self.app.editor_frame.winfo_ismapped())
         self.assertFalse(self.app.header.winfo_ismapped())

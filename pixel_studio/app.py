@@ -41,9 +41,14 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
     def __init__(self) -> None:
         super().__init__()
         self._set_window_icon()
-        self.geometry(f'{min(1440, int(self.winfo_screenwidth() * .94))}x'
-                      f'{min(880, int(self.winfo_screenheight() * .88))}')
-        self.minsize(650, 400)
+        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
+        min_width, min_height = 650, 400
+        width = max(min_width, int(min(1440, int(screen_width * .94)) * .8))
+        height = max(min_height, int(min(880, int(screen_height * .88)) * .8))
+        x = max(0, (screen_width - width) // 2)
+        y = max(0, (screen_height - height) // 2)
+        self.minsize(min_width, min_height)
+        self.geometry(f'{width}x{height}+{x}+{y}')
         self.active_tool = "pencil"
         self.current_color = BLACK
         self.selection_clipboard = None
