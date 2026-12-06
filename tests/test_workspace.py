@@ -69,3 +69,18 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(layout['history_target'], 'sidebar')
             self.assertEqual(layout['history_relative'], position)
         self.assertEqual(normalize({'history': 'hidden', 'history_target': 'sidebar'})['history_target'], 'editor')
+
+    def test_reverse_history_drop(self):
+        from pixel_studio.ui.workspace.docking import OPPOSITE
+        class Panel:
+            def winfo_rootx(self): return 100
+            def winfo_rooty(self): return 100
+            def winfo_width(self): return 400
+            def winfo_height(self): return 400
+        panel = Panel()
+        for point, expected in [((300, 490), 'bottom'), ((300, 140), 'top'),
+                                ((110, 300), 'left'), ((490, 300), 'right'),
+                                ((300, 110), 'tab')]:
+            drop = DockingMixin._panel_drop_target(panel, 'history', *point)
+            self.assertEqual(drop[:2], (expected, 'history'))
+            self.assertEqual(OPPOSITE[OPPOSITE[expected]], expected)

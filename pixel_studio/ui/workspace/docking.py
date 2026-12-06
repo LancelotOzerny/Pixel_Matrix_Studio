@@ -7,6 +7,8 @@ import tkinter as tk
 from tkinter import simpledialog, messagebox
 from .store import WorkspaceStore, POSITIONS
 
+OPPOSITE = {'left': 'right', 'right': 'left', 'top': 'bottom', 'bottom': 'top', 'tab': 'tab'}
+
 LABELS = {'left': 'Слева', 'right': 'Справа', 'top': 'Сверху',
           'bottom': 'Снизу', 'hidden': 'Скрыть', 'floating': 'Отдельное окно'}
 
@@ -173,6 +175,13 @@ class DockingMixin:
 
     def _relative_target(self, drag, x, y):
         panel = drag[0]
+        history = self.history_window
+        if panel == 'sidebar' and history is not None and history.winfo_exists():
+            if self._inside(self.grouped_history_handle, x, y):
+                widget = self.palette_sidebar
+                return 'tab', 'history', (widget.winfo_rootx(), widget.winfo_rooty(), widget.winfo_width(), widget.winfo_height())
+            if self._inside(history, x, y):
+                return self._panel_drop_target(history, 'history', x, y)
         if panel == 'history' and self._inside(self.palette_sidebar, x, y):
             widget, target = self.palette_sidebar, 'history_sidebar'
         elif panel == 'hierarchy' and self._inside(self.palette_sidebar, x, y):
@@ -184,6 +193,10 @@ class DockingMixin:
             widget, target = self.sketch_external, 'sketch'
         else:
             return None
+        return self._panel_drop_target(widget, target, x, y)
+
+    @staticmethod
+    def _panel_drop_target(widget, target, x, y):
         left, top = widget.winfo_rootx(), widget.winfo_rooty()
         width, height = widget.winfo_width(), widget.winfo_height()
         local_x, local_y = x-left, y-top
@@ -237,7 +250,9 @@ class DockingMixin:
                 self._select_panel_tab('history')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
-        if target == 'history_sidebar':
+        if target == 'history':
+            self._join_sidebar_to_history(position)
+        elif target == 'history_sidebar':
             self.set_history_group(position)
         elif target == 'hierarchy_sidebar':
             self.set_hierarchy_group(position)
@@ -381,6 +396,30 @@ class DockingMixin:
             self._select_panel_tab('history')
         self._persist_workspace()
 
+    def _join_sidebar_to_history(self, position):
+        # The stationary history window supplies the group's location.
+        # Reverse the relative direction because the sidebar is its Tk host.
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        if layout['history_target'] == 'editor':
+            self._detach_sidebar_members()
+            old_position = layout['history']
+            layout['sidebar'] = old_position
+            if old_position == 'floating':
+                layout['geometry']['sidebar'] = layout['geometry'].get('history',
+                    self._geometry_string((self.winfo_rootx()+80, self.winfo_rooty()+80, 320, 440)))
+            elif old_position in ('left', 'right'):
+                mode = '3D' if self.active_voxel else '2D'
+                layout['widths'][mode] = layout['history_width']
+            elif old_position in ('top', 'bottom'):
+                layout['height'] = layout['history_height']
+        layout['history_target'] = 'sidebar'
+        layout['history_relative'] = OPPOSITE[position]
+        self._history_group_signature = None
+        self._apply_workspace()
+        self._select_panel_tab('sidebar')
+        self._persist_workspace()
+
     def _sync_history_group(self):
         layout = self._workspace_layout
         grouped = layout['history_target'] == 'sidebar' and layout['history'] != 'hidden'
@@ -403,7 +442,7 @@ class DockingMixin:
                                            stretch='always', minsize=0)
                 else:
                     if not panel.drag_handle.winfo_manager():
-                        panel.drag_handle.pack(fill='x', before=panel.listbox)
+                        panel.drag_handle.pack(fill='x', before=panel.summary)
                     horizontal = position in ('left', 'right')
                     self.history_group.configure(orient='horizontal' if horizontal else 'vertical')
                     dimension = 'width' if horizontal else 'height'
