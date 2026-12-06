@@ -105,11 +105,10 @@ class StartPage(ttk.Frame):
         self.refresh_text()
 
     def refresh_theme(self):
-        self.stars = {
-            active: load_tool_icon(self.star_path, 16, active=active, master=self)
-            for active in (False, True)
-        }
-        self.nav['favorites'].configure(image=self.stars[self.section == 'favorites'])
+        self.star = load_tool_icon(self.star_path, 16, master=self)
+        self.nav_star = load_tool_icon(self.star_path, 16, active=True, master=self)
+        self.favorite_star = load_tool_icon(self.star_path, 16, tint=theme.FAVORITE_STAR, master=self)
+        self.nav['favorites'].configure(image=self.nav_star if self.section == 'favorites' else self.star)
         self.refresh_projects()
 
     def refresh_text(self):
@@ -130,7 +129,7 @@ class StartPage(ttk.Frame):
         self.section = section
         for key, button in self.nav.items():
             button.configure(style='Selected.StartNav.TButton' if key == section else 'StartNav.TButton')
-        self.nav['favorites'].configure(image=self.stars[section == 'favorites'])
+        self.nav['favorites'].configure(image=self.nav_star if section == 'favorites' else self.star)
         if section == 'home':
             self.hero.pack(fill='x', before=self.heading.master)
         else:
@@ -244,13 +243,13 @@ class StartPage(ttk.Frame):
                 if entry.opened else tr('home.unknown_date'))
         date_label = ttk.Label(info, text=date, style='StartDate.TLabel')
         date_label.pack(anchor='w')
-        favorite = ttk.Button(card, image=self.stars[entry.favorite],
-                              style='Favorite.StartStar.TButton' if entry.favorite else 'StartStar.TButton',
+        favorite = ttk.Button(card, image=self.favorite_star if entry.favorite else self.star,
+                              style='Card.StartStar.TButton' if compact else 'StartStar.TButton',
                               command=lambda: self._favorite(entry))
         if compact:
             favorite.grid(row=0, column=2, sticky='e')
         else:
-            favorite.place(relx=1, x=-2, y=1, anchor='ne')
+            favorite.place(relx=1, x=-8, y=8, anchor='ne')
         for widget in (card, preview, picture, badge, info, title, date_label):
             widget.configure(cursor='hand2')
             widget.bind('<Button-1>', lambda event: self.open_path(entry.path))

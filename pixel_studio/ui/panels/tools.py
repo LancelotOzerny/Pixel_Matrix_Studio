@@ -8,9 +8,13 @@ from pixel_studio.ui import theme
 from pixel_studio.ui.theme import PANEL, RAISED, HOVER, ACCENT, ACCENT_HOVER, BORDER, MUTED
 
 
-def load_tool_icon(path, size, *, active=False, master=None):
+def load_tool_icon(path, size, *, active=False, tint=None, master=None):
     with Image.open(path) as source:
         image = source.convert('RGBA').resize((size, size), Image.Resampling.LANCZOS)
+    if tint is not None:
+        tinted = Image.new('RGBA', image.size, tint)
+        tinted.putalpha(image.getchannel('A'))
+        return ImageTk.PhotoImage(tinted, master=master)
     if theme.CURRENT == 'light' and not active:
         tone = image.convert('L').point(lambda value: round(25 + value * 65 / 255))
     else:

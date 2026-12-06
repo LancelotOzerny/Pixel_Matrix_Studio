@@ -13,6 +13,7 @@ TEXT = '#f1f2f6'
 MUTED = '#aaafbc'
 BORDER = '#3a3e4b'
 VIEW_BG = '#1b1e27'
+FAVORITE_STAR = '#ffcf48'
 
 DARK = {name: globals()[name] for name in
         ('BG', 'PANEL', 'RAISED', 'HOVER', 'ACCENT', 'ACCENT_HOVER',
@@ -130,9 +131,10 @@ def apply_theme(root, name=None):
                     arrowcolor='#ffffff', bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
                     font=('Segoe UI Semibold', 11), padding=(15, 9))
     style.map('StartAccent.TMenubutton', background=[('active', ACCENT_HOVER)])
-    style.configure('StartStar.TButton', padding=(4, 3), borderwidth=0)
-    style.configure('Favorite.StartStar.TButton', background=ACCENT)
-    style.map('Favorite.StartStar.TButton', background=[('active', ACCENT_HOVER)])
+    for star_style, background in (('StartStar.TButton', RAISED), ('Card.StartStar.TButton', VIEW_BG)):
+        style.configure(star_style, background=background, bordercolor=background,
+                        lightcolor=background, darkcolor=background, padding=(4, 3), borderwidth=0)
+        style.map(star_style, background=[('active', HOVER), ('pressed', HOVER)])
     style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL,
                     lightcolor=PANEL, darkcolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])
