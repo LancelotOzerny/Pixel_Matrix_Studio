@@ -14,13 +14,14 @@ from .start_art import welcome_art
 
 
 class StartPage(ttk.Frame):
-    SECTIONS = {'home': '⌂', 'projects': '▱', 'favorites': '', 'recent': '◷'}
+    NAV_ICONS = {'home': 'home.png', 'projects': 'list.png',
+                 'favorites': 'star.png', 'recent': 'recent.png'}
 
-    def __init__(self, master, catalog, create_2d, create_3d, open_dialog, open_path, star_path):
+    def __init__(self, master, catalog, create_2d, create_3d, open_dialog, open_path, icon_dir):
         super().__init__(master)
         self.catalog = catalog
         self.open_path = open_path
-        self.star_path = star_path
+        self.icon_dir = icon_dir
         self.section = 'home'
         self.columns = 0
         self.query = tk.StringVar(master=self)
@@ -31,7 +32,7 @@ class StartPage(ttk.Frame):
         self.brand = ttk.Label(sidebar, text='◆  Pixel Matrix\n     Studio', style='Title.TLabel')
         self.brand.pack(anchor='w', pady=(3, 18))
         self.nav = {}
-        for section in self.SECTIONS:
+        for section in self.NAV_ICONS:
             button = ttk.Button(sidebar, compound='left', command=lambda section=section: self._select(section))
             button.pack(fill='x', pady=2)
             self.nav[section] = button
@@ -105,15 +106,21 @@ class StartPage(ttk.Frame):
         self.refresh_text()
 
     def refresh_theme(self):
-        self.star = load_tool_icon(self.star_path, 16, master=self)
-        self.nav_star = load_tool_icon(self.star_path, 16, active=True, master=self)
-        self.favorite_star = load_tool_icon(self.star_path, 16, tint=theme.FAVORITE_STAR, master=self)
-        self.nav['favorites'].configure(image=self.nav_star if self.section == 'favorites' else self.star)
+        self.nav_images = {}
+        for section, filename in self.NAV_ICONS.items():
+            path = self.icon_dir / filename
+            normal = load_tool_icon(path, 16, master=self)
+            selected = load_tool_icon(path, 16, active=True, master=self)
+            self.nav_images[section] = (normal, selected)
+            self.nav[section].configure(image=(normal, 'selected', selected))
+        star_path = self.icon_dir / self.NAV_ICONS['favorites']
+        self.star = self.nav_images['favorites'][0]
+        self.favorite_star = load_tool_icon(star_path, 16, tint=theme.FAVORITE_STAR, master=self)
         self.refresh_projects()
 
     def refresh_text(self):
         for section, button in self.nav.items():
-            button.configure(text=f'{self.SECTIONS[section]}   {tr(f"home.{section}")}')
+            button.configure(text='  ' + tr(f'home.{section}'))
         self.hero_title.configure(text=tr('home.welcome'))
         self.subtitle.configure(text=tr('home.subtitle'))
         self.open_button.configure(text=tr('menu.open'))
@@ -129,7 +136,7 @@ class StartPage(ttk.Frame):
         self.section = section
         for key, button in self.nav.items():
             button.configure(style='Selected.StartNav.TButton' if key == section else 'StartNav.TButton')
-        self.nav['favorites'].configure(image=self.nav_star if section == 'favorites' else self.star)
+            button.state(('selected',) if key == section else ('!selected',))
         if section == 'home':
             self.hero.pack(fill='x', before=self.heading.master)
         else:
