@@ -345,5 +345,7 @@ class ProjectMixin:
             viewport.finish()
             if not self._confirm_close(key):
                 return
+        if hasattr(self, 'workspace_store'):
+            self._persist_workspace()
         self.destroy()
 

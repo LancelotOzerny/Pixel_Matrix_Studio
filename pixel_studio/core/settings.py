@@ -61,6 +61,7 @@ class EditorSettings:
     recent_files: tuple[str, ...] = ()
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
     language: str = "ru"
+    theme: str = "dark"
     values: dict[str, dict[str, dict[str, object]]] = field(default_factory=_default_values)
 
     def __post_init__(self) -> None:
@@ -83,6 +84,8 @@ class EditorSettings:
         object.__setattr__(self, "hotkeys", hotkeys)
         if not isinstance(self.language, str) or not self.language.strip():
             object.__setattr__(self, "language", "ru")
+        if self.theme not in ('dark', 'light'):
+            object.__setattr__(self, 'theme', 'dark')
         object.__setattr__(self, 'values', _merged_values(self.values))
 
     def get(self, section_code: str, group_code: str, setting_code: str):

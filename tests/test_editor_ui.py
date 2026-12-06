@@ -340,6 +340,72 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.document.width, 2)
         self.assertEqual(self.app.document.height, 1)
 
+    def test_tool_panel_disposal_is_idempotent(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        panel = voxel.floating_tools
+        self.app.set_panel_position('tools', 'right')
+        self.app.update()
+        panel.destroy()
+        panel.destroy()
+        self.assertFalse(panel.winfo_exists())
+        self.assertFalse(self.errors)
+
+    def test_voxel_tool_grid_creation(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        self.assertIsNotNone(voxel)
+        self.assertFalse(voxel.floating_tools.content.pack_slaves())
+        voxel.toggle_scene_mode()
+        self.app.update()
+        self.assertTrue(voxel.floating_tools.content.grid_slaves())
+        self.assertFalse(voxel.floating_tools.content.pack_slaves())
+        self.assertFalse(self.errors)
+
+    def test_tools_are_real_dock_panes(self):
+        panel = self.app.tool_panel
+        for position in ('left', 'right', 'top', 'bottom'):
+            self.app.set_panel_position('tools', position)
+            self.app.update()
+            self.assertIn(str(panel), tuple(map(str, self.app.tool_panes.panes())))
+            self.assertEqual(panel.winfo_manager(), 'panedwindow')
+            self.assertTrue(panel.winfo_ismapped())
+        self.app.set_panel_position('tools', 'floating')
+        self.app.update()
+        self.assertEqual(panel.winfo_toplevel(), panel)
+        self.app.set_panel_position('tools', 'free')
+        self.app.update()
+        self.assertEqual(panel.winfo_manager(), 'place')
+        self.assertTrue(panel.winfo_ismapped())
+        self.app.set_panel_position('tools', 'right')
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel_panel = self.app.active_voxel.floating_tools
+        self.assertIn(str(voxel_panel), tuple(map(str, self.app.tool_panes.panes())))
+        self.assertNotIn(str(panel), tuple(map(str, self.app.tool_panes.panes())))
+        self.assertFalse(self.errors)
+
+    def test_viewport_resize_preserves_camera_offset(self):
+        def offset():
+            x, y = self.view.canvas.coords(self.view._image_item)
+            return (x + self.app.document.width * self.view.zoom / 2 - self.view.canvas.winfo_width() / 2,
+                    y + self.app.document.height * self.view.zoom / 2 - self.view.canvas.winfo_height() / 2)
+
+        self.app.geometry('900x650')
+        self.app.update()
+        for value in offset():
+            self.assertAlmostEqual(value, 0)
+        self.view._start_pan(SimpleNamespace(x=100, y=100))
+        self.view._pan(SimpleNamespace(x=123, y=117))
+        self.view._end_pan(SimpleNamespace(x=123, y=117))
+        self.app.geometry('1000x700')
+        self.app.update()
+        for value, expected in zip(offset(), (23, 17)):
+            self.assertAlmostEqual(value, expected)
+        self.assertFalse(self.errors)
+
     def test_pan_any_tool_zoom_and_coordinate_mapping(self):
         doc = self.app.document
         for tool in self.app.tool_buttons:

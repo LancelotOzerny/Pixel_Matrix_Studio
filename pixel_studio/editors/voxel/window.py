@@ -120,8 +120,9 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
                                           bd=0, sashwidth=7, sashrelief='flat')
         self.scene_panes.pack(fill='both', expand=True)
         viewport = ttk.Frame(self.scene_panes, style='Card.TFrame', padding=1)
+        self.viewport_frame = viewport
         self.scene_panes.add(viewport, minsize=160, stretch='always')
-        self.floating_tools=FloatingToolPanel(viewport)
+        self.floating_tools=FloatingToolPanel(parent.tool_panes)
         tools=self.floating_tools.content
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[3]))/'assets'/'icons'
         for label,value,icon,action in [
@@ -137,7 +138,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             if icon=='model' and not icon_path.is_file():
                 icon_path=assets/'select.png'
             button=ToolIconButton(tools,icon_path,action)
-            button.pack(pady=1)
+            button.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
         self.pencil_menu=tk.Menu(self, tearoff=False)
@@ -147,7 +148,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         Tooltip(self.move_button, 'Перемещение объекта по осям')
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
         self.orbit_button = orbit
-        orbit.pack(fill='x', pady=1)
+        orbit.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
         Tooltip(orbit,'Вращение (R)')
         self.template_button=self.tool_buttons['template']
         self.template_label=ttk.Label(tools, text='', wraplength=42, background=PANEL)
@@ -186,6 +187,11 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
         self.update_scene_mode_tools()
+        if hasattr(parent, '_workspace_layout'):
+            parent._bind_dock_handle(self.hierarchy_drag_handle, 'hierarchy', self.scene_panes)
+            self.scene_panes.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: parent._remember_hierarchy_size(self)) if self.scene_panes.identify(e.x, e.y) else None, add='+')
+            parent._apply_hierarchy(self)
+            self.floating_tools.set_visible(False)
         for widget in (self.canvas, self.hierarchy_tree):
             widget.bind('<Tab>', lambda event: self.toggle_scene_mode())
 
@@ -216,6 +222,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         ttk.Button(view, text='⛶  Сбросить вид', command=self.reset_view).pack(fill='x', pady=(6, 0))
 
     def destroy(self):
+        if hasattr(self, 'floating_tools') and self.floating_tools.winfo_exists():
+            self.floating_tools.destroy()
         self.cancel_camera_focus()
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)
@@ -223,6 +231,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         super().destroy()
 
     def dispose(self):
+        if self.hierarchy_panel.master is not self.scene_panes:
+            self.hierarchy_panel.destroy()
         self.inspector.destroy()
         self.layer_card.destroy()
         self.destroy()

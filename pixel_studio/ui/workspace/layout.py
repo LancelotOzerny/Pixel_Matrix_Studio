@@ -35,30 +35,71 @@ class WorkspaceMixin:
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0, sashwidth=9,
+        self.tool_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+                                         sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.tool_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.history_panes = tk.PanedWindow(self.tool_panes, orient='horizontal', bg=BG, bd=0,
+                                            sashwidth=9, sashrelief='flat', opaqueresize=True)
+        self.tool_panes.add(self.history_panes, minsize=160, stretch='always')
+        self._shown_tool_panel = None
+        self._tool_dock_signature = None
+        self.reference_panes = tk.PanedWindow(self.history_panes, orient='horizontal', bg=BG, bd=0,
+                                              sashwidth=9, sashrelief='flat', opaqueresize=True)
+        self.history_panes.add(self.reference_panes, minsize=160, stretch='always')
+        panes = tk.PanedWindow(self.reference_panes, orient='horizontal', bg=BG, bd=0, sashwidth=9,
                                sashrelief='flat', showhandle=False, opaqueresize=True)
-        panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.reference_panes.add(panes, minsize=160, stretch='always')
+        self.sketch_external = tk.Frame(self.reference_panes, bg=BG)
+        self.external_sketch_handle = ttk.Label(self.sketch_external, text='⠿  Эскиз',
+                                                cursor='fleur', style='Muted.TLabel')
+        self.external_sketch_handle.pack(fill='x', padx=4, pady=3)
+        self._sketch_external_signature = None
+        self._sketch_layout_signature = None
         self.editor_panes = panes
         self._palette_mode = None
         self._palette_widths = {'2D': 200, '3D': 320}
         self._palette_width_adjustment = None
         self._palette_dragging = False
         self.workspace = ttk.Frame(panes)
-        self.palette_sidebar = ttk.Frame(panes)
+        self.palette_sidebar = tk.Frame(panes, bg=BG)
         self.sketch_panels: dict[str, SketchPanel] = {}
         self._shown_sketch = None
         self._sketch_height_adjustment = None
-        self.inspector_bar = ttk.Frame(self.palette_sidebar)
-        self.inspector_bar.pack(fill='x', pady=(36, 7))
-        self.sketch_split = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+        self.panel_tab_bar = ttk.Frame(self.palette_sidebar)
+        # Shared tab row is shown only when panels are grouped as tabs.
+        self.sidebar_drag_handle = ttk.Label(self.panel_tab_bar, text='⠿  Палитра', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.sidebar_drag_handle.pack(side='left')
+        self.grouped_sketch_handle = ttk.Label(self.panel_tab_bar, text='⠿  Эскиз', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.grouped_hierarchy_handle = ttk.Label(self.panel_tab_bar, text='⠿  Иерархия', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.grouped_history_handle = ttk.Label(self.panel_tab_bar, text='⠿  История', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.grouped_tools_handle = ttk.Label(self.panel_tab_bar, text='⠿  Инструменты', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.tools_group = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0, sashwidth=7, sashrelief='flat')
+        self.tools_group.pack(fill='both', expand=True)
+        self.history_group = tk.PanedWindow(self.tools_group, orient='vertical', bg=BG, bd=0,
+                                            sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.tools_group.add(self.history_group, stretch='always', minsize=0)
+        self._history_group_signature = None
+        self.hierarchy_group = tk.PanedWindow(self.history_group, orient='vertical', bg=BG, bd=0,
+                                              sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.history_group.add(self.hierarchy_group, stretch='always', minsize=0)
+        self._hierarchy_group_signature = None
+        self.sketch_split = tk.PanedWindow(self.hierarchy_group, orient='vertical', bg=BG, bd=0,
                                           sashwidth=9, sashrelief='flat', opaqueresize=True)
-        self.sketch_split.pack(fill='both', expand=True)
+        self.hierarchy_group.add(self.sketch_split, stretch='always', minsize=80)
         self.palette_controls = ttk.Frame(self.sketch_split)
+        self.palette_local_handle = ttk.Label(self.palette_controls, text='⠿  ' + tr('palette.title'), cursor='fleur', padding=(5, 5), style='CardTitle.TLabel')
+        self.palette_local_handle.pack(fill='x', pady=(0, 3))
+        self.inspector_bar = ttk.Frame(self.palette_controls)
         self.sketch_area = ttk.Frame(self.sketch_split)
+        self.sketch_drag_handle = ttk.Label(self.sketch_area, text='⠿  Эскиз', cursor='fleur', style='Muted.TLabel')
+        self.sketch_drag_handle.pack(fill='x', padx=4, pady=3)
         self.sketch_split.add(self.palette_controls, stretch='always')
+        self._selected_panel_tab = 'sidebar'
+        self._sketch_tabbed_active = False
         self.palette_title = ttk.Button(self.inspector_bar, text=tr('palette.title'),
                                         style='Selected.Inspector.TButton', command=self._show_palette)
-        self.palette_title.pack(side='left', padx=(0, 3))
+        # The draggable palette header replaces the redundant palette button.
+        self.palette_title.pack_forget()
         self.templates_button = ttk.Button(self.inspector_bar, text='Шаблоны', style='Inspector.TButton',
                                            command=lambda: self.active_voxel.show_templates(self.templates_button))
         self.properties_button = ttk.Button(self.inspector_bar, text='Свойства', style='Inspector.TButton',
@@ -78,7 +119,7 @@ class WorkspaceMixin:
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
         self.empty_viewport.set_checkerboard(self.settings.checkerboard_background)
         self.empty_viewport.pack(fill='both', expand=True)
-        self.tool_panel = FloatingToolPanel(self.workspace)
+        self.tool_panel = FloatingToolPanel(self.tool_panes)
         tools = self.tool_panel.content
         self.tool_buttons = {}
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
@@ -112,7 +153,7 @@ class WorkspaceMixin:
                    command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
     def _begin_palette_resize(self, event):
-        if self.editor_panes.identify(event.x, event.y):
+        if len(self.editor_panes.panes()) == 2 and self.editor_panes.identify(event.x, event.y):
             self._palette_dragging = True
             if self._palette_width_adjustment is not None:
                 self.after_cancel(self._palette_width_adjustment)
@@ -125,7 +166,13 @@ class WorkspaceMixin:
 
     def _remember_palette_width(self):
         mode = '3D' if self.active_voxel else '2D'
-        self._palette_widths[mode] = self.palette_sidebar.winfo_width()
+        position = getattr(self, '_workspace_layout', {}).get('sidebar', 'right')
+        if position in ('top', 'bottom'):
+            self._workspace_layout['height'] = self.palette_sidebar.winfo_height()
+        elif position in ('left', 'right'):
+            self._palette_widths[mode] = self.palette_sidebar.winfo_width()
+        if hasattr(self, 'workspace_store'):
+            self._persist_workspace()
         self._palette_mode = mode
         self._schedule_palette_width_limit()
 
@@ -136,6 +183,9 @@ class WorkspaceMixin:
     def _limit_palette_width(self):
         self._palette_width_adjustment = None
         panes = self.editor_panes
+        position = getattr(self, '_workspace_layout', {}).get('sidebar', 'right')
+        if position not in ('left', 'right') or len(panes.panes()) != 2:
+            return
         if self._palette_dragging or panes.winfo_width() <= 1 or not self.palette_sidebar.winfo_exists():
             return
         mode = '3D' if self.active_voxel else '2D'
@@ -144,7 +194,7 @@ class WorkspaceMixin:
         maximum = max(180, panes.winfo_width() - minimum_workspace - sash)
         self._palette_mode = mode
         target = min(max(self._palette_widths[mode], 180), maximum)
-        x = panes.winfo_width() - target - sash
+        x = target if position == 'left' else panes.winfo_width() - target - sash
         if abs(panes.sash_coord(0)[0] - x) > 1:
             panes.sash_place(0, x, 0)
 
@@ -154,7 +204,7 @@ class WorkspaceMixin:
             self.palette_panel.pack(fill='both', expand=True)
         else:
             voxel.layer_card.pack_forget()
-            self.palette_panel.pack(fill='x', before=voxel.inspector)
+            self.palette_panel.pack(fill='both', expand=True, before=voxel.inspector)
         self.palette_title.configure(style='Selected.Inspector.TButton')
         self.properties_button.configure(style='Inspector.TButton')
         self._schedule_sketch_height_limit()
@@ -180,6 +230,7 @@ class WorkspaceMixin:
                 previous.layer_card.pack_forget()
             self._shown_voxel = voxel
             if voxel is not None:
+                self.inspector_bar.pack(fill='x', pady=(4, 7), after=self.palette_local_handle)
                 self.templates_button.pack(side='left', padx=(0, 3))
                 self.properties_button.pack(side='left')
                 voxel.inspector.pack(fill='x')
@@ -187,6 +238,7 @@ class WorkspaceMixin:
                 self.zoom_label.configure(textvariable=voxel.zoom_percent)
                 self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
             else:
+                self.inspector_bar.pack_forget()
                 self.templates_button.pack_forget()
                 self.properties_button.pack_forget()
                 self.zoom_controls.pack_forget()
@@ -196,6 +248,8 @@ class WorkspaceMixin:
             self._schedule_palette_width_limit()
         self.status_label.configure(textvariable=voxel.status if voxel else self.status)
         self._sync_sketch()
+        if hasattr(self, '_workspace_layout'):
+            self._sync_floating_hierarchy()
         if voxel:
             self.tool_panel.detach()
             panel.include_transparent=False
@@ -207,6 +261,7 @@ class WorkspaceMixin:
             panel.on_color_dialog=voxel.choose_edit_color
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
+            self._apply_tools()
             voxel.canvas.focus_set()
             return
         panel.include_transparent=True
@@ -217,6 +272,7 @@ class WorkspaceMixin:
         panel.on_eyedropper=self.activate_eyedropper
         panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
+        self._apply_tools()
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:

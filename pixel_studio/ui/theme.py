@@ -1,4 +1,6 @@
-"""Dark theme for the studio's Tk and ttk controls."""
+"""Shared dark and light interface themes."""
+import sys
+import tkinter as tk
 from tkinter import ttk
 
 BG = '#161820'
@@ -12,13 +14,84 @@ MUTED = '#aaafbc'
 BORDER = '#3a3e4b'
 VIEW_BG = '#1b1e27'
 
+DARK = {name: globals()[name] for name in
+        ('BG', 'PANEL', 'RAISED', 'HOVER', 'ACCENT', 'ACCENT_HOVER',
+         'TEXT', 'MUTED', 'BORDER', 'VIEW_BG')}
+LIGHT = dict(zip(DARK, ('#f2f4f8', '#e4e8ef', '#ffffff', '#d6dce7',
+                       '#a85e18', '#c46b16', '#202735', '#536071',
+                       '#b9c3d1', '#eef1f6')))
+THEMES = {'dark': DARK, 'light': LIGHT}
+CURRENT = 'dark'
 
-def apply_theme(root):
+
+def _walk(widget):
+    yield widget
+    for child in widget.winfo_children():
+        yield from _walk(child)
+
+
+def _recolor_native(root, old, new):
+    # Only update chrome options matching known tokens. Pixel colors,
+    # user-defined grid/background values and project data are not changed.
+    mapping = {old[key]: new[key] for key in old}
+    for widget in _walk(root):
+        if getattr(widget, '_preserve_theme_colors', False):
+            continue
+        for option in ('background', 'foreground', 'highlightbackground',
+                       'highlightcolor', 'activebackground', 'activeforeground',
+                       'selectbackground', 'selectforeground', 'insertbackground',
+                       'disabledforeground'):
+            try:
+                value = str(widget.cget(option))
+                if value in mapping:
+                    widget.configure(**{option: mapping[value]})
+            except (tk.TclError, KeyError):
+                pass
+        if isinstance(widget, tk.Menu):
+            end = widget.index('end')
+            for index in range((end if end is not None else -1)+1):
+                for option in ('background', 'foreground', 'activebackground', 'activeforeground'):
+                    try:
+                        value = str(widget.entrycget(index, option))
+                        if value in mapping:
+                            widget.entryconfigure(index, **{option: mapping[value]})
+                    except tk.TclError:
+                        pass
+
+
+def apply_theme(root, name=None):
+    global CURRENT
+    name = CURRENT if name is None else name
+    if name not in THEMES:
+        raise ValueError('Unknown theme')
+    old, new = THEMES[CURRENT], THEMES[name]
+    # Legacy modules import constants directly. Refresh only bindings that
+    # still refer to the prior theme tokens, so future widgets use new colors.
+    for module_name, module in tuple(sys.modules.items()):
+        if module_name.startswith('pixel_studio.') and module is not None:
+            namespace = vars(module)
+            for key, value in new.items():
+                if key in namespace and namespace[key] == old[key]:
+                    namespace[key] = value
+    globals().update(new)
+    CURRENT = name
+    _recolor_native(root, old, new)
+    root.option_add('*Menu.background', RAISED)
+    root.option_add('*Menu.foreground', TEXT)
+    root.option_add('*Listbox.background', RAISED)
+    root.option_add('*Listbox.foreground', TEXT)
+    root.option_add('*Listbox.selectBackground', ACCENT)
+    root.option_add('*Listbox.selectForeground', '#ffffff')
+    root.option_add('*Toplevel.background', BG)
+
     root.configure(bg=BG)
     style = ttk.Style(root)
     style.theme_use('clam')
     style.configure('.', font=('Segoe UI', 10), background=BG, foreground=TEXT)
     style.configure('TFrame', background=BG)
+    style.configure('Treeview', background=RAISED, fieldbackground=RAISED, foreground=TEXT, bordercolor=BORDER)
+    style.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', '#ffffff')])
+    style.configure('Treeview.Heading', background=PANEL, foreground=TEXT)
     style.configure('Panel.TFrame', background=PANEL)
     style.configure('Header.TFrame', background=PANEL)
     style.configure('TLabel', background=BG, foreground=TEXT)
@@ -75,3 +148,8 @@ def apply_theme(root):
               bordercolor=[('selected', ACCENT_HOVER)],
               lightcolor=[('selected', ACCENT_HOVER)], darkcolor=[('selected', ACCENT_HOVER)],
               foreground=[('selected', '#ffffff'), ('active', TEXT)])
+
+    for widget in _walk(root):
+        refresh = getattr(widget, 'refresh_theme', None)
+        if callable(refresh):
+            refresh()
