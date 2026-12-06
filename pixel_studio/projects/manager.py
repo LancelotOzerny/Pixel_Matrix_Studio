@@ -26,6 +26,8 @@ from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
 from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 from .previews import pixel_preview, read_preview, scene_preview
+from .bounds import project_bounds
+from pixel_studio.ui.dialogs.new_project import NewProjectDialog
 
 
 class ProjectMixin:
@@ -54,14 +56,17 @@ class ProjectMixin:
                     self.notebook.select(key)
                     return
         frame=VoxelWindow(self.notebook,self)
-        if path:
+        if path or data is not None:
             try:
                 if data is None:
                     data = json.loads(path.read_text(encoding='utf-8-sig'))
                 frame.set_text(data)
                 frame.path=path
-                self._record_project(path, '3D', lambda: scene_preview(data))
-                self._add_recent_file(path)
+                if path:
+                    self._record_project(path, '3D', lambda: scene_preview(data))
+                    self._add_recent_file(path)
+                else:
+                    frame.dirty = True
             except (OSError,ValueError) as exc:
                 frame.dispose()
                 messagebox.showerror('JSON',str(exc),parent=self)
@@ -75,6 +80,7 @@ class ProjectMixin:
         self.notebook.pack(fill='both',expand=True)
         self.notebook.select(frame)
         self._tab_changed()
+        self.voxel_title(frame)
 
     def voxel_title(self,frame):
         if str(frame) in self.voxel_tabs:
@@ -124,48 +130,24 @@ class ProjectMixin:
         self.open_file(path)
 
     def create_document(self) -> None:
-        dialog = tk.Toplevel(self)
-        dialog.title(tr('dialogs.new_image'))
-        dialog.configure(bg=BG)
-        dialog.resizable(False, False)
-        dialog.transient(self)
-        dialog.grab_set()
-        dialog.geometry(f'+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 80}')
-        form = ttk.Frame(dialog, padding=18)
-        form.pack(fill='both', expand=True)
-        ttk.Label(form, text=tr('new_document.heading'), style='Section.TLabel').grid(
-            row=0, column=0, columnspan=2, sticky='w', pady=(0, 14))
-        width = tk.StringVar(value='16')
-        height = tk.StringVar(value='16')
-        ttk.Label(form, text=tr('new_document.width')).grid(row=1, column=0, sticky='w', padx=(0, 10), pady=4)
-        width_input = ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=width)
-        width_input.grid(row=1, column=1, sticky='ew', pady=4)
-        ttk.Label(form, text=tr('new_document.height')).grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
-        ttk.Spinbox(form, from_=1, to=4096, width=10, textvariable=height).grid(row=2, column=1, sticky='ew', pady=4)
+        NewProjectDialog(self, self._create_project, '3D' if self.active_voxel else '2D')
 
-        def submit():
-            try:
-                image_width, image_height = int(width.get()), int(height.get())
-                if not (1 <= image_width <= 4096 and 1 <= image_height <= 4096 and image_width * image_height <= 2_000_000):
-                    raise ValueError
-            except ValueError:
-                messagebox.showerror(tr('dialogs.new_image'), tr('messages.new_image_invalid'),
-                                     parent=dialog)
-                return
-            dialog.destroy()
-            self._create_document(image_width, image_height)
+    def _create_project(self, kind, mode, size):
+        bounds = project_bounds(kind, mode, size)
+        if kind == '2D':
+            self._create_document(*size, bounds=bounds)
+        else:
+            # Scene bounds are independent of the tight bounds of each model.
+            # Keep the existing editable seed voxel until the scene tools support empty scenes.
+            data = {'mode': 'voxel', 'size': [1, 1, 1], 'palette': {'1': '#93bb26'},
+                    'layers': [{'z': 0, 'pixels': ['1']}], 'canvas_bounds': bounds}
+            self.open_voxel_mode(data=data)
 
-        buttons = ttk.Frame(form)
-        buttons.grid(row=3, column=0, columnspan=2, sticky='e', pady=(14, 0))
-        ttk.Button(buttons, text=tr('new_document.cancel'), command=dialog.destroy).pack(side='right')
-        ttk.Button(buttons, text=tr('new_document.create'), style='Accent.TButton', command=submit).pack(side='right', padx=(0, 8))
-        dialog.bind('<Return>', lambda event: submit())
-        dialog.bind('<Escape>', lambda event: dialog.destroy())
-        width_input.focus_set()
-
-    def _create_document(self, width: int, height: int) -> None:
+    def _create_document(self, width: int, height: int, *, bounds=None) -> None:
+        metadata = {'canvas_bounds': bounds} if bounds is not None else {}
         document = PixelDocument(width, height, {'.': (0, 0, 0, 0)},
-                                 tuple('.' * width for _ in range(height)), tr('app.untitled'), None)
+                                 tuple('.' * width for _ in range(height)), tr('app.untitled'), None,
+                                 metadata)
         self._show_document(document)
 
     def _create_document_from_colors(self, colors) -> None:

@@ -47,7 +47,7 @@ class CommandMixin:
                 'z': lambda: self.history_action('redo' if shift else 'undo'),
                 'y': lambda: self.history_action('redo'),
                 'o': self.load_file,
-                'n': self.open_voxel_mode if voxel else self.create_document,
+                'n': self.create_document,
                 'w': self.close_tab,
             }
             if key in common:

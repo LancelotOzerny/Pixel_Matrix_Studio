@@ -17,7 +17,7 @@ class StartPage(ttk.Frame):
     NAV_ICONS = {'home': 'home.png', 'projects': 'list.png',
                  'favorites': 'star.png', 'recent': 'recent.png'}
 
-    def __init__(self, master, catalog, create_2d, create_3d, open_dialog, open_path, icon_dir):
+    def __init__(self, master, catalog, create_project, open_dialog, open_path, icon_dir):
         super().__init__(master)
         self.catalog = catalog
         self.open_path = open_path
@@ -59,12 +59,8 @@ class StartPage(ttk.Frame):
         self.subtitle.grid(row=1, column=0, sticky='nw')
         actions = ttk.Frame(self.hero)
         actions.grid(row=2, column=0, sticky='sw', pady=(18, 12))
-        self.new_button = ttk.Menubutton(actions, style='StartAccent.TMenubutton', direction='below')
+        self.new_button = ttk.Button(actions, style='Accent.TButton', command=create_project)
         self.new_button.pack(side='left', padx=(0, 10))
-        self.new_menu = tk.Menu(self.new_button, tearoff=False)
-        self.new_menu.add_command(label='2D', command=create_2d)
-        self.new_menu.add_command(label='3D', command=create_3d)
-        self.new_button.configure(menu=self.new_menu)
         self.open_button = ttk.Button(actions, command=open_dialog, style='StartAction.TButton')
         self.open_button.pack(side='left')
         artwork = welcome_art()

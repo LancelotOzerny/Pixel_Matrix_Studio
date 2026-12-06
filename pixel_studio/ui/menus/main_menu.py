@@ -86,12 +86,8 @@ class MenuMixin:
                 menu.add_cascade(label=tr('menu.language'), menu=language_menu)
             self.mode_menus.append(menu)
             button.configure(command=lambda b=button, m=menu, idx=len(self.mode_menus)-1: self.show_mode_menu(b,m,idx))
-        new_menu = self._popup_menu()
-        new_menu.add_command(label='2D', command=self.create_document)
-        new_menu.add_command(label='3D', command=self.open_voxel_mode)
-        new_button = ttk.Button(self.header, text='+', width=3, style='Toolbar.TButton')
-        new_button.configure(command=lambda: new_menu.tk_popup(
-            new_button.winfo_rootx(), new_button.winfo_rooty() + new_button.winfo_height()))
+        new_button = ttk.Button(self.header, text='+', width=3, style='Toolbar.TButton',
+                                command=self.create_document)
         new_button.pack(side='left', padx=(12, 0))
         if getattr(self, '_shortcuts_bound', False):
             return
@@ -154,11 +150,7 @@ class MenuMixin:
         self.file_menu.delete(0, 'end')
         self.file_menu.add_command(label=tr('menu.open'), command=self.load_file)
         self.file_menu.add_cascade(label=tr('menu.recent'), menu=self.recent_menu)
-        for mode,create,load in [('2D',self.create_document,self.load_file),('3D',self.open_voxel_mode,self.load_voxel_file)]:
-            submenu=self._popup_menu(self.file_menu)
-            submenu.add_command(label='Создать проект',command=create)
-            submenu.add_command(label='Открыть JSON',command=load)
-            self.file_menu.add_cascade(label=mode,menu=submenu)
+        self.file_menu.add_command(label=tr('home.create'), command=self.create_document)
         self.file_menu.add_separator()
         self.file_menu.add_command(label=tr('menu.save'), command=self.save_file)
         self.file_menu.add_command(label=tr('menu.save_as'),

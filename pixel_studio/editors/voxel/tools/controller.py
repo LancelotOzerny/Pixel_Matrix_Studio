@@ -80,7 +80,7 @@ class ToolsMixin:
                 return 'break'
         if e.state & 4:
             actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'x':self.cut_voxels,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
-                     'o':self.parent.load_file,'n':self.parent.open_voxel_mode,'w':self.parent.close_tab}
+                     'o':self.parent.load_file,'n':self.parent.create_document,'w':self.parent.close_tab}
             if key in actions:
                 actions[key]()
             return 'break'

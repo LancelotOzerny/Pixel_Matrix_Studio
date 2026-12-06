@@ -35,8 +35,7 @@ class WorkspaceMixin:
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
         assets = resource_root / 'assets' / 'icons'
         self.start_page = StartPage(self, self.project_catalog, self.create_document,
-                                    self.open_voxel_mode, self.load_file,
-                                    self.open_recent, assets)
+                                    self.load_file, self.open_recent, assets)
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
