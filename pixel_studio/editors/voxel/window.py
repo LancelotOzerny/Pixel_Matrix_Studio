@@ -138,7 +138,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             if icon=='model' and not icon_path.is_file():
                 icon_path=assets/'select.png'
             button=ToolIconButton(tools,icon_path,action)
-            button.pack(pady=1)
+            button.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
         self.pencil_menu=tk.Menu(self, tearoff=False)
@@ -148,7 +148,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         Tooltip(self.move_button, 'Перемещение объекта по осям')
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
         self.orbit_button = orbit
-        orbit.pack(fill='x', pady=1)
+        orbit.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
         Tooltip(orbit,'Вращение (R)')
         self.template_button=self.tool_buttons['template']
         self.template_label=ttk.Label(tools, text='', wraplength=42, background=PANEL)

@@ -176,9 +176,6 @@ class FloatingToolPanel(tk.Frame):
             width = self.preferred_size('free')[0]
         cell = max(48, max(button.winfo_reqwidth()+4 for button in all_buttons))
         cols = self.column_count(width, len(all_buttons), cell)
-        # 3D controls use pack for their mode-specific visibility. Arrange
-        # them with place inside a fixed-size content frame instead of
-        # changing their geometry manager; mode switching retains pack.
         if buttons:
             for index, button in enumerate(buttons):
                 row, col = divmod(index, cols)
@@ -186,11 +183,11 @@ class FloatingToolPanel(tk.Frame):
                 if int(info['row']) != row or int(info['column']) != col:
                     button.grid_configure(row=row, column=col)
         elif packed:
-            # 3D mode switching still owns visibility; its controller uses
-            # the same grid helper for the currently visible buttons.
+            # Release every packed child before registering any grid child.
+            for button in packed:
+                button.pack_forget()
             for index, button in enumerate(packed):
                 self._grid_positions[button] = (0, index)
-                button.pack_forget()
                 button.grid(row=index//cols, column=index%cols, padx=2, pady=3)
         self._columns = cols
 

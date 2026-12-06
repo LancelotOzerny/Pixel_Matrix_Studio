@@ -352,6 +352,18 @@ class EditorUITests(unittest.TestCase):
         self.assertFalse(panel.winfo_exists())
         self.assertFalse(self.errors)
 
+    def test_voxel_tool_grid_creation(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        self.assertIsNotNone(voxel)
+        self.assertFalse(voxel.floating_tools.content.pack_slaves())
+        voxel.toggle_scene_mode()
+        self.app.update()
+        self.assertTrue(voxel.floating_tools.content.grid_slaves())
+        self.assertFalse(voxel.floating_tools.content.pack_slaves())
+        self.assertFalse(self.errors)
+
     def test_tools_are_real_dock_panes(self):
         panel = self.app.tool_panel
         for position in ('left', 'right', 'top', 'bottom'):
