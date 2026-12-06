@@ -100,7 +100,10 @@ class CommandMixin:
             self.set_panel_position('history', 'floating')
         else:
             self._apply_history_panel()
-            if self.history_window is not None:
+            if (self._workspace_layout['history_target'] == 'sidebar'
+                    and self._workspace_layout['history_relative'] == 'tab'):
+                self._select_panel_tab('history')
+            elif self.history_window is not None:
                 self.history_window.lift()
 
     def history_action(self, action):

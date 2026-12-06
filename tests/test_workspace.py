@@ -61,3 +61,11 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(store.active, 'Second')
             self.assertNotIn('First', store.layouts)
             self.assertIn('Default', store.layouts)
+
+    def test_history_group_persistence(self):
+        for position in ('left', 'right', 'top', 'bottom', 'tab'):
+            layout = normalize({'history': 'right', 'history_target': 'sidebar',
+                                'history_relative': position})
+            self.assertEqual(layout['history_target'], 'sidebar')
+            self.assertEqual(layout['history_relative'], position)
+        self.assertEqual(normalize({'history': 'hidden', 'history_target': 'sidebar'})['history_target'], 'editor')

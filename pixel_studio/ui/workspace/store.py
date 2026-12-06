@@ -12,6 +12,7 @@ DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
            'sketch_width': 300, 'sketch_height': 260,
            'hierarchy_target': 'editor', 'hierarchy_relative': 'tab',
            'history': 'hidden', 'history_width': 300, 'history_height': 240,
+           'history_target': 'editor', 'history_relative': 'tab',
            'tool_anchor': 'free', 'tool_xy': {'2D': [11, 16], '3D': [11, 16]}}
 
 def normalize(raw):
@@ -55,6 +56,10 @@ def normalize(raw):
         result['hierarchy_relative'] = raw['hierarchy_relative']
     if result['hierarchy'] == 'hidden':
         result['hierarchy_target'] = 'editor'
+    if raw.get('history_target') in ('editor', 'sidebar') and result['history'] != 'hidden':
+        result['history_target'] = raw['history_target']
+    if raw.get('history_relative') in ('left', 'right', 'top', 'bottom', 'tab'):
+        result['history_relative'] = raw['history_relative']
     if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom'):
         result['tool_anchor'] = raw['tool_anchor']
     if isinstance(raw.get('tool_xy'), dict):

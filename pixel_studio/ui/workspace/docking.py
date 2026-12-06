@@ -36,6 +36,7 @@ class DockingMixin:
         self._bind_dock_handle(self.palette_local_handle, 'sidebar', self.editor_panes)
         self._bind_dock_handle(self.grouped_sketch_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.grouped_hierarchy_handle, 'hierarchy', self.editor_panes)
+        self._bind_dock_handle(self.grouped_history_handle, 'history', self.history_panes)
         self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.external_sketch_handle, 'sketch', self.reference_panes)
         self.reference_panes.bind('<ButtonRelease-1>', self._remember_sketch_size, add='+')
@@ -172,7 +173,9 @@ class DockingMixin:
 
     def _relative_target(self, drag, x, y):
         panel = drag[0]
-        if panel == 'hierarchy' and self._inside(self.palette_sidebar, x, y):
+        if panel == 'history' and self._inside(self.palette_sidebar, x, y):
+            widget, target = self.palette_sidebar, 'history_sidebar'
+        elif panel == 'hierarchy' and self._inside(self.palette_sidebar, x, y):
             widget, target = self.palette_sidebar, 'hierarchy_sidebar'
         elif panel == 'sketch' and self._inside(self.palette_sidebar, x, y):
             widget, target = self.palette_sidebar, 'sidebar'
@@ -230,9 +233,13 @@ class DockingMixin:
                 self._select_panel_tab('sketch')
             elif event.widget is self.grouped_hierarchy_handle:
                 self._select_panel_tab('hierarchy')
+            elif event.widget is self.grouped_history_handle:
+                self._select_panel_tab('history')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
-        if target == 'hierarchy_sidebar':
+        if target == 'history_sidebar':
+            self.set_history_group(position)
+        elif target == 'hierarchy_sidebar':
             self.set_hierarchy_group(position)
         elif target == 'sidebar':
             self.set_sketch_position('sidebar', position)
@@ -264,6 +271,12 @@ class DockingMixin:
             if old_position == 'floating':
                 layout['geometry']['hierarchy'] = old_geometry
             self._hierarchy_group_signature = None
+        if layout['history_target'] == 'sidebar':
+            layout['history_target'] = 'editor'
+            layout['history'] = old_position
+            if old_position == 'floating':
+                layout['geometry']['history'] = old_geometry
+            self._history_group_signature = None
         self._selected_panel_tab = 'sidebar'
 
     def _float_panel(self, widget, key, title):
@@ -311,32 +324,108 @@ class DockingMixin:
         self._apply_history_panel()
         self._sync_sketch()
         self._sync_hierarchy_group()
+        self._sync_history_group()
         self._schedule_palette_width_limit()
 
-    def _apply_history_panel(self):
+    def _ensure_history_host(self, host):
         from pixel_studio.ui.panels.history import HistoryPanel
+        panel = self.history_window
+        if panel is not None and panel.winfo_exists():
+            if panel.master is host:
+                return panel
+            if panel.winfo_toplevel() == panel:
+                panel.tk.call('wm', 'forget', panel._w)
+            panel.destroy()
+        self.history_window = panel = HistoryPanel(self, host)
+        self._bind_dock_handle(panel.drag_handle, 'history', self.history_panes)
+        return panel
+
+    def _apply_history_panel(self):
         layout = self._workspace_layout
         position = layout['history']
         panel = self.history_window
         if panel is not None and not panel.winfo_exists():
             self.history_window = panel = None
-        if position == 'hidden':
-            if panel is not None:
+        grouped = layout['history_target'] == 'sidebar' and position != 'hidden'
+        if position == 'hidden' or grouped:
+            if panel is not None and panel.master is self.history_panes:
                 dock_pair(self.history_panes, self.reference_panes, panel, 'hidden')
-                panel.destroy()
+            if position == 'hidden':
+                if panel is not None:
+                    panel.destroy()
                 self.history_window = None
-            return
-        if panel is None:
-            self.history_window = panel = HistoryPanel(self)
-            self._bind_dock_handle(panel.drag_handle, 'history', self.history_panes)
-        size = layout['history_width' if position in ('left', 'right') else 'history_height']
-        dock_pair(self.history_panes, self.reference_panes, panel, position, size)
-        if position == 'floating':
-            self._float_panel(panel, 'history', 'История')
+            else:
+                self._ensure_history_host(self.history_group)
+        else:
+            panel = self._ensure_history_host(self.history_panes)
+            size = layout['history_width' if position in ('left', 'right') else 'history_height']
+            dock_pair(self.history_panes, self.reference_panes, panel, position, size)
+            if position == 'floating':
+                self._float_panel(panel, 'history', 'История')
+        self._history_group_signature = None
+        self._sync_history_group()
+
+    def set_history_group(self, position):
+        if position not in ('left', 'right', 'top', 'bottom', 'tab'):
+            raise ValueError('Unknown history group position')
+        self._capture_floating_geometry()
+        layout = self._workspace_layout
+        layout['history_target'] = 'sidebar'
+        layout['history_relative'] = position
+        if layout['history'] == 'hidden':
+            layout['history'] = 'right'
+        if layout['sidebar'] == 'hidden':
+            layout['sidebar'] = 'right'
+        self._apply_workspace()
+        if position == 'tab':
+            self._select_panel_tab('history')
+        self._persist_workspace()
+
+    def _sync_history_group(self):
+        layout = self._workspace_layout
+        grouped = layout['history_target'] == 'sidebar' and layout['history'] != 'hidden'
+        position = layout['history_relative'] if grouped else 'hidden'
+        tabbed = grouped and position == 'tab'
+        if not tabbed and self._selected_panel_tab == 'history':
+            self._selected_panel_tab = 'sidebar'
+        selected = self._selected_panel_tab
+        panel = self.history_window
+        signature = (position, selected if tabbed else None, str(panel) if grouped else None)
+        if signature != self._history_group_signature:
+            self._history_group_signature = signature
+            for child in self.history_group.panes():
+                self.history_group.forget(child)
+            if grouped:
+                panel = self._ensure_history_host(self.history_group)
+                if tabbed:
+                    panel.drag_handle.pack_forget()
+                    self.history_group.add(panel if selected == 'history' else self.hierarchy_group,
+                                           stretch='always', minsize=0)
+                else:
+                    if not panel.drag_handle.winfo_manager():
+                        panel.drag_handle.pack(fill='x', before=panel.listbox)
+                    horizontal = position in ('left', 'right')
+                    self.history_group.configure(orient='horizontal' if horizontal else 'vertical')
+                    dimension = 'width' if horizontal else 'height'
+                    total = self.history_group.winfo_width() if horizontal else self.history_group.winfo_height()
+                    opts = {'minsize': 56, 'stretch': 'always', dimension: max(80, total//2)}
+                    if position in ('left', 'top'):
+                        self.history_group.add(panel, **opts)
+                    self.history_group.add(self.hierarchy_group, **opts)
+                    if position in ('right', 'bottom'):
+                        self.history_group.add(panel, **opts)
+            else:
+                self.history_group.add(self.hierarchy_group, stretch='always', minsize=0)
+        if tabbed:
+            self.grouped_history_handle.configure(style='CardTitle.TLabel' if selected == 'history' else 'Muted.TLabel')
+            if not self.grouped_history_handle.winfo_manager():
+                self.grouped_history_handle.pack(side='left', padx=(3, 0))
+        else:
+            self.grouped_history_handle.pack_forget()
 
     def _remember_history_size(self, event):
         position = self._workspace_layout['history']
-        if position not in ('left', 'right', 'top', 'bottom') or not self.history_panes.identify(event.x, event.y):
+        if self._workspace_layout['history_target'] != 'editor' or position not in ('left', 'right', 'top', 'bottom') or not self.history_panes.identify(event.x, event.y):
             return
         panel = self.history_window
         if panel is not None and panel.winfo_exists():
@@ -418,10 +507,12 @@ class DockingMixin:
             self.grouped_hierarchy_handle.pack_forget()
         # A local title belongs to its content. A shared row is only needed
         # for actual tabs; it must not sit above unrelated split panels.
-        shared = tabbed or self._sketch_tabbed_active
+        history_tabbed = (layout['history_target'] == 'sidebar' and layout['history'] != 'hidden'
+                          and layout['history_relative'] == 'tab')
+        shared = tabbed or self._sketch_tabbed_active or history_tabbed
         if shared:
             if not self.panel_tab_bar.winfo_manager():
-                self.panel_tab_bar.pack(fill='x', padx=4, pady=3, before=self.hierarchy_group)
+                self.panel_tab_bar.pack(fill='x', padx=4, pady=3, before=self.history_group)
             self.palette_local_handle.pack_forget()
         else:
             self.panel_tab_bar.pack_forget()
@@ -501,9 +592,12 @@ class DockingMixin:
                 raise ValueError('Unknown history position')
             self._capture_floating_geometry()
             self._workspace_layout['history'] = position
+            self._workspace_layout['history_target'] = 'editor'
             if geometry is not None:
                 self._workspace_layout['geometry']['history'] = geometry
             self._apply_history_panel()
+            self._update_panel_tab_headers()
+            self._sync_hierarchy_group()
             self._persist_workspace()
             return
         if panel not in ('sidebar', 'hierarchy') or position not in POSITIONS:

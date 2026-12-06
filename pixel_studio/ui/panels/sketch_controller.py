@@ -107,7 +107,7 @@ class SketchMixin:
 
     def _select_panel_tab(self, key):
         self._selected_panel_tab = key
-        if key != 'hierarchy' and self._sketch_tabbed_active:
+        if key in ('sidebar', 'sketch') and self._sketch_tabbed_active:
             for pane in self.sketch_split.panes():
                 self.sketch_split.forget(pane)
             self.sketch_split.add(self.sketch_area if key == 'sketch' else self.palette_controls,
@@ -116,6 +116,7 @@ class SketchMixin:
             self._show_palette()
         self._update_panel_tab_headers()
         self._sync_hierarchy_group()
+        self._sync_history_group()
 
     def _update_panel_tab_headers(self):
         tabbed = self._sketch_tabbed_active
@@ -187,6 +188,7 @@ class SketchMixin:
             self._schedule_sketch_height_limit()
         self.refresh_sketch_tool()
         self._sync_hierarchy_group()
+        self._sync_history_group()
 
     def _schedule_sketch_height_limit(self):
         if self._sketch_height_adjustment is None:

@@ -4,8 +4,8 @@ from tkinter import ttk
 
 
 class HistoryPanel(tk.Frame):
-    def __init__(self, parent):
-        super().__init__(parent.history_panes)
+    def __init__(self, parent, host=None):
+        super().__init__(host if host is not None else parent.history_panes)
         self.app = parent
         self.drag_handle = ttk.Label(self, text='⠿  История', cursor='fleur', style='CardTitle.TLabel', padding=(5, 5))
         self.drag_handle.pack(fill='x')

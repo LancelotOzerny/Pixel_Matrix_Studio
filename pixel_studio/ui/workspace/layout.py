@@ -66,9 +66,14 @@ class WorkspaceMixin:
         self.sidebar_drag_handle.pack(side='left')
         self.grouped_sketch_handle = ttk.Label(self.panel_tab_bar, text='⠿  Эскиз', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
         self.grouped_hierarchy_handle = ttk.Label(self.panel_tab_bar, text='⠿  Иерархия', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
-        self.hierarchy_group = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+        self.grouped_history_handle = ttk.Label(self.panel_tab_bar, text='⠿  История', cursor='fleur', padding=(5, 5), style='Muted.TLabel')
+        self.history_group = tk.PanedWindow(self.palette_sidebar, orient='vertical', bg=BG, bd=0,
+                                            sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.history_group.pack(fill='both', expand=True)
+        self._history_group_signature = None
+        self.hierarchy_group = tk.PanedWindow(self.history_group, orient='vertical', bg=BG, bd=0,
                                               sashwidth=7, sashrelief='flat', opaqueresize=True)
-        self.hierarchy_group.pack(fill='both', expand=True)
+        self.history_group.add(self.hierarchy_group, stretch='always', minsize=0)
         self._hierarchy_group_signature = None
         self.sketch_split = tk.PanedWindow(self.hierarchy_group, orient='vertical', bg=BG, bd=0,
                                           sashwidth=9, sashrelief='flat', opaqueresize=True)
