@@ -33,6 +33,7 @@ from .ui.workspace.layout import WorkspaceMixin
 from .ui.workspace.docking import DockingMixin
 from .ui.panels.sketch_controller import SketchMixin
 from .projects.manager import ProjectMixin
+from .projects.catalog import ProjectCatalog
 from .editors.pixel.controller import PixelControllerMixin
 from .core.commands import CommandMixin
 
@@ -40,9 +41,14 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
     def __init__(self) -> None:
         super().__init__()
         self._set_window_icon()
-        self.geometry(f'{min(1440, int(self.winfo_screenwidth() * .94))}x'
-                      f'{min(880, int(self.winfo_screenheight() * .88))}')
-        self.minsize(650, 400)
+        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
+        min_width, min_height = 650, 400
+        width = max(min_width, int(min(1440, int(screen_width * .94)) * .8))
+        height = max(min_height, int(min(880, int(screen_height * .88)) * .8))
+        x = max(0, (screen_width - width) // 2)
+        y = max(0, (screen_height - height) // 2)
+        self.minsize(min_width, min_height)
+        self.geometry(f'{width}x{height}+{x}+{y}')
         self.active_tool = "pencil"
         self.current_color = BLACK
         self.selection_clipboard = None
@@ -52,6 +58,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self.project_catalog = ProjectCatalog(self.settings_store.path.with_name('projects.json'))
         apply_theme(self, self.settings.theme)
         self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))
         self.history_window = None
@@ -67,8 +74,10 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self._make_ui()
         self._make_settings_ui()
         self._init_workspace()
+        self._import_recent_projects()
+        self._tab_changed()
         self.protocol("WM_DELETE_WINDOW", self.request_exit)
-        self.file_drop_target = FileDropTarget(self.workspace, self._open_dropped_files)
+        self.file_drop_target = FileDropTarget(self, self._open_dropped_files)
 
     def _set_window_icon(self) -> None:
         # Keep the existing icon.ico in the project root; PyInstaller bundles it.

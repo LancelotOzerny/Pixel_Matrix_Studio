@@ -17,6 +17,7 @@ from pixel_studio.sketch import SKETCH_KEY
 from pixel_studio.history import record, step
 from pixel_studio.shortcuts import event_key, accepts_editor_shortcuts
 from pixel_studio.project_format import project_type, versioned
+from pixel_studio.projects.previews import scene_preview
 from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
@@ -128,6 +129,7 @@ class VoxelProjectMixin:
         self.path=path
         self.dirty=False
         self.parent.mark_sketch_saved(str(self))
+        self.parent._record_project(path, '3D', lambda: scene_preview(data), saved=True)
         self.remember(path)
         self.parent.voxel_title(self)
         return True

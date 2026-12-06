@@ -13,6 +13,7 @@ TEXT = '#f1f2f6'
 MUTED = '#aaafbc'
 BORDER = '#3a3e4b'
 VIEW_BG = '#1b1e27'
+FAVORITE_STAR = '#ffcf48'
 
 DARK = {name: globals()[name] for name in
         ('BG', 'PANEL', 'RAISED', 'HOVER', 'ACCENT', 'ACCENT_HOVER',
@@ -112,6 +113,28 @@ def apply_theme(root, name=None):
     style.configure('Accent.TButton', background=ACCENT, foreground='#fff6e8',
                     bordercolor=ACCENT, padding=(12, 8))
     style.map('Accent.TButton', background=[('active', ACCENT_HOVER), ('pressed', ACCENT)])
+    style.configure('StartTitle.TLabel', font=('Segoe UI Semibold', 21))
+    style.configure('Start.TSeparator', background=BORDER)
+    for widget in ('TEntry', 'TCombobox'):
+        style.configure(f'Start.{widget}', lightcolor=BORDER, darkcolor=BORDER)
+    style.configure('StartDate.TLabel', background=VIEW_BG, foreground=MUTED)
+    style.configure('StartPreview.TFrame', background=RAISED)
+    style.configure('StartPreview.TLabel', background=RAISED)
+    style.configure('StartBadge.TLabel', background=ACCENT, foreground='#ffffff',
+                    font=('Segoe UI Semibold', 9), padding=(6, 2))
+    style.configure('StartNav.TButton', anchor='w', background=PANEL, bordercolor=PANEL,
+                    lightcolor=PANEL, darkcolor=PANEL, padding=(9, 8))
+    style.configure('Selected.StartNav.TButton', background=ACCENT, foreground='#ffffff',
+                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.configure('StartAction.TButton', font=('Segoe UI Semibold', 11), padding=(15, 9))
+    style.configure('StartAccent.TMenubutton', background=ACCENT, foreground='#ffffff',
+                    arrowcolor='#ffffff', bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
+                    font=('Segoe UI Semibold', 11), padding=(15, 9))
+    style.map('StartAccent.TMenubutton', background=[('active', ACCENT_HOVER)])
+    for star_style, background in (('StartStar.TButton', RAISED), ('Card.StartStar.TButton', VIEW_BG)):
+        style.configure(star_style, background=background, bordercolor=background,
+                        lightcolor=background, darkcolor=background, padding=(4, 3), borderwidth=0)
+        style.map(star_style, background=[('active', background), ('pressed', background)])
     style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL,
                     lightcolor=PANEL, darkcolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])

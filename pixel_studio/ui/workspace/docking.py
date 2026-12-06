@@ -361,6 +361,8 @@ class DockingMixin:
         if previous:
             widget.deletecommand(previous)
         widget._dock_close_command = command
+        if not (self.tabs or self.voxel_tabs):
+            widget.tk.call('wm', 'withdraw', widget._w)
 
     def _capture_floating_geometry(self):
         pairs = [('sidebar', self.palette_sidebar), ('sketch', self.sketch_external)]

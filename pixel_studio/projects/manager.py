@@ -25,6 +25,7 @@ from pixel_studio.settings_schema import FieldType, all_fields, categories
 from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
 from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
+from .previews import pixel_preview, read_preview, scene_preview
 
 
 class ProjectMixin:
@@ -48,6 +49,8 @@ class ProjectMixin:
             path=Path(path).resolve()
             for key,frame in self.voxel_tabs.items():
                 if frame.path and frame.path.resolve()==path:
+                    self._record_project(path, '3D', lambda: self._read_voxel_preview(path, data))
+                    self._add_recent_file(path)
                     self.notebook.select(key)
                     return
         frame=VoxelWindow(self.notebook,self)
@@ -57,6 +60,7 @@ class ProjectMixin:
                     data = json.loads(path.read_text(encoding='utf-8-sig'))
                 frame.set_text(data)
                 frame.path=path
+                self._record_project(path, '3D', lambda: scene_preview(data))
                 self._add_recent_file(path)
             except (OSError,ValueError) as exc:
                 frame.dispose()
@@ -94,7 +98,6 @@ class ProjectMixin:
             voxel.dispose()
             if not self.tabs and not self.voxel_tabs:
                 self.notebook.pack_forget()
-                self.empty_viewport.pack(fill='both',expand=True)
             self._tab_changed()
             return
         tab = self.tabs.get(selected)
@@ -110,7 +113,6 @@ class ProjectMixin:
         tab[1].destroy()
         if not self.tabs and not self.voxel_tabs:
             self.notebook.pack_forget()
-            self.empty_viewport.pack(fill="both", expand=True)
         self._tab_changed()
 
     def load_file(self) -> None:
@@ -202,6 +204,27 @@ class ProjectMixin:
         except OSError:
             pass
 
+    @staticmethod
+    def _read_voxel_preview(path, data):
+        return scene_preview(data) if data is not None else read_preview(path)[1]
+
+    def _import_recent_projects(self):
+        for raw_path in self.settings.recent_files:
+            path = Path(raw_path)
+            try:
+                if self.project_catalog.contains(path):
+                    continue
+                kind, preview = read_preview(path)
+                self.project_catalog.record(path, kind, lambda: preview)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                continue
+
+    def _record_project(self, path, kind, preview, *, saved=False):
+        try:
+            self.project_catalog.record(path, kind, preview, opened=not saved, saved=saved)
+        except OSError as exc:
+            messagebox.showwarning(tr('home.catalog_error'), str(exc), parent=self)
+
     def open_file(self, path: str | Path) -> None:
         try:
             path = Path(path).resolve()
@@ -211,6 +234,7 @@ class ProjectMixin:
                 return
             for tab_id, (opened_document, _) in self.tabs.items():
                 if opened_document.source and opened_document.source.resolve() == path:
+                    self._record_project(path, '2D', lambda: pixel_preview(load_document(path)))
                     self._add_recent_file(path)
                     self.notebook.select(tab_id)
                     self.show_editor()
@@ -221,6 +245,7 @@ class ProjectMixin:
             messagebox.showerror(tr('dialogs.read_error'), str(exc), parent=self)
             return
         self._add_recent_file(path)
+        self._record_project(path, '2D', lambda: pixel_preview(document))
         self._show_document(document)
 
     def _show_document(self, document: PixelDocument, inherited_sketch=None) -> None:
@@ -325,6 +350,7 @@ class ProjectMixin:
         editor.saved = editor.document
         self.mark_sketch_saved(key)
         self._editor_changed(viewport)
+        self._record_project(path, '2D', lambda: pixel_preview(editor.document), saved=True)
         return True
 
     def _confirm_close(self, tab_id):

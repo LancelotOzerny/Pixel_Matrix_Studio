@@ -31,15 +31,13 @@ class MenuMixin:
     def _make_menu(self) -> None:
         # Styled application menu bar. Native Windows menubars cannot be themed reliably.
         self.header = ttk.Frame(self, style='Header.TFrame')
-        pack_options = {'side': 'top', 'fill': 'x'}
-        if hasattr(self, 'editor_frame'):
-            pack_options['before'] = self.editor_frame
-        self.header.pack(**pack_options)
+        if hasattr(self, 'editor_frame') and self.editor_frame.winfo_manager() == 'pack':
+            self.header.pack(side='top', fill='x', before=self.editor_frame)
         brand = ttk.Frame(self.header, style='Header.TFrame')
         brand.pack(side='left', padx=(16, 22), pady=9)
         ttk.Label(brand, text='◆', foreground=ACCENT_HOVER,
                   background=PANEL, font=('Segoe UI', 16)).pack(side='left', padx=(0, 8))
-        ttk.Label(brand, text=tr('app.title'), style='Title.TLabel').pack(side='left')
+        ttk.Label(brand, text=tr('app.name'), style='Title.TLabel').pack(side='left')
         self.file_menu = self._popup_menu()
         self.recent_menu = self._popup_menu(self.file_menu)
         self.export_menu = self._popup_menu(self.file_menu)

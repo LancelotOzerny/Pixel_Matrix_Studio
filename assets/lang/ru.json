@@ -4,8 +4,30 @@
         "name": "Русский"
     },
     "app": {
-        "title": "Pixel Forge",
+        "name": "Pixel Matrix Studio",
+        "title": "Pixel Matrix Studio v2.1.0",
         "untitled": "Безымянное"
+    },
+    "home": {
+        "home": "Главная",
+        "projects": "Проекты",
+        "favorites": "Избранное",
+        "recent": "Недавние",
+        "recent_heading": "Недавние проекты",
+        "welcome": "Добро пожаловать в Pixel Matrix Studio!",
+        "subtitle": "Редактор пиксельной и воксельной графики для игр и творчества.",
+        "create": "Создать проект",
+        "search": "Поиск",
+        "newest": "По дате (новые)",
+        "oldest": "По дате (старые)",
+        "name": "По названию",
+        "kind": "По типу",
+        "tiles": "Плитки",
+        "list": "Список",
+        "empty": "Здесь пока нет проектов.",
+        "no_results": "По вашему запросу ничего не найдено.",
+        "unknown_date": "Дата открытия неизвестна",
+        "catalog_error": "Не удалось сохранить список проектов"
     },
     "menu": {
         "file": "Файл",
