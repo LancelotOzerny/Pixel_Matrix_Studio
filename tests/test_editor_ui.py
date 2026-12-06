@@ -366,6 +366,7 @@ class EditorUITests(unittest.TestCase):
         self.app.set_panel_position('tools', 'free')
         self.app.update()
         self.assertEqual(panel.winfo_manager(), 'place')
+        self.assertTrue(panel.winfo_ismapped())
         self.app.set_panel_position('tools', 'right')
         self.app.open_voxel_mode()
         self.app.update()

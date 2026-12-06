@@ -74,6 +74,7 @@ class FloatingToolPanel(tk.Frame):
         self._visible = True
         self._target = None
         self._resize_binding = None
+        self._map_binding = None
         self._position = (11, 16)
         self._anchor = 'free'
         self._grid_positions = {}
@@ -92,6 +93,7 @@ class FloatingToolPanel(tk.Frame):
             self.detach()
             self._target = canvas
             self._resize_binding = canvas.bind('<Configure>', self._place, add='+')
+            self._map_binding = canvas.bind('<Map>', self._place, add='+')
         self.refresh_theme()
         self._place()
 
@@ -103,10 +105,14 @@ class FloatingToolPanel(tk.Frame):
             self.place_forget()
 
     def detach(self):
-        if self._target is not None and self._target.winfo_exists() and self._resize_binding:
-            self._target.unbind('<Configure>', self._resize_binding)
+        if self._target is not None and self._target.winfo_exists():
+            if self._resize_binding:
+                self._target.unbind('<Configure>', self._resize_binding)
+            if self._map_binding:
+                self._target.unbind('<Map>', self._map_binding)
         self._target = None
         self._resize_binding = None
+        self._map_binding = None
         if self.winfo_manager() == 'place':
             self.place_forget()
 
@@ -206,7 +212,10 @@ class FloatingToolPanel(tk.Frame):
     def _place(self, event=None):
         if self._target is None or not self._visible or self._anchor != 'free':
             return
-        if not self._target.winfo_exists() or not self._target.winfo_ismapped():
+        # place can register its geometry before the target is mapped.
+        # Requiring a mapped canvas loses the overlay when the dock tree
+        # is temporarily unmapped and then restored with the same size.
+        if not self._target.winfo_exists():
             return
         width, height = self.preferred_size('free')
         tw, th = self._target.winfo_width(), self._target.winfo_height()
