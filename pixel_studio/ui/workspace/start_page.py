@@ -9,16 +9,18 @@ from PIL import Image, ImageTk
 from pixel_studio.core.localization import tr
 from pixel_studio.ui import theme
 from pixel_studio.ui.panels.palette import Tooltip
+from pixel_studio.ui.panels.tools import load_tool_icon
 from .start_art import welcome_art
 
 
 class StartPage(ttk.Frame):
-    SECTIONS = {'home': '⌂', 'projects': '▱', 'favorites': '☆', 'recent': '◷'}
+    SECTIONS = {'home': '⌂', 'projects': '▱', 'favorites': '', 'recent': '◷'}
 
-    def __init__(self, master, catalog, create_2d, create_3d, open_dialog, open_path, settings):
+    def __init__(self, master, catalog, create_2d, create_3d, open_dialog, open_path, star_path):
         super().__init__(master)
         self.catalog = catalog
         self.open_path = open_path
+        self.star_path = star_path
         self.section = 'home'
         self.columns = 0
         self.query = tk.StringVar(master=self)
@@ -30,11 +32,9 @@ class StartPage(ttk.Frame):
         self.brand.pack(anchor='w', pady=(3, 18))
         self.nav = {}
         for section in self.SECTIONS:
-            button = ttk.Button(sidebar, command=lambda section=section: self._select(section))
+            button = ttk.Button(sidebar, compound='left', command=lambda section=section: self._select(section))
             button.pack(fill='x', pady=2)
             self.nav[section] = button
-        self.settings_button = ttk.Button(sidebar, command=settings, style='StartNav.TButton')
-        self.settings_button.pack(side='bottom', fill='x')
         ttk.Separator(self, orient='vertical', style='Start.TSeparator').pack(side='left', fill='y')
 
         self.canvas = tk.Canvas(self, bg=theme.BG, highlightthickness=0, yscrollincrement=24)
@@ -101,12 +101,20 @@ class StartPage(ttk.Frame):
             self.view_tips[view] = Tooltip(button, tr(f'home.{view}'))
         self.cards = ttk.Frame(content)
         self.cards.pack(fill='x')
+        self.refresh_theme()
         self.refresh_text()
+
+    def refresh_theme(self):
+        self.stars = {
+            active: load_tool_icon(self.star_path, 16, active=active, master=self)
+            for active in (False, True)
+        }
+        self.nav['favorites'].configure(image=self.stars[self.section == 'favorites'])
+        self.refresh_projects()
 
     def refresh_text(self):
         for section, button in self.nav.items():
             button.configure(text=f'{self.SECTIONS[section]}   {tr(f"home.{section}")}')
-        self.settings_button.configure(text='⚙   ' + tr('menu.settings'))
         self.hero_title.configure(text=tr('home.welcome'))
         self.subtitle.configure(text=tr('home.subtitle'))
         self.open_button.configure(text=tr('menu.open'))
@@ -122,6 +130,7 @@ class StartPage(ttk.Frame):
         self.section = section
         for key, button in self.nav.items():
             button.configure(style='Selected.StartNav.TButton' if key == section else 'StartNav.TButton')
+        self.nav['favorites'].configure(image=self.stars[section == 'favorites'])
         if section == 'home':
             self.hero.pack(fill='x', before=self.heading.master)
         else:
@@ -235,8 +244,8 @@ class StartPage(ttk.Frame):
                 if entry.opened else tr('home.unknown_date'))
         date_label = ttk.Label(info, text=date, style='StartDate.TLabel')
         date_label.pack(anchor='w')
-        favorite = ttk.Button(card, text='★' if entry.favorite else '☆', width=2,
-                              style='Favorite.TButton' if entry.favorite else 'StartStar.TButton',
+        favorite = ttk.Button(card, image=self.stars[entry.favorite],
+                              style='Favorite.StartStar.TButton' if entry.favorite else 'StartStar.TButton',
                               command=lambda: self._favorite(entry))
         if compact:
             favorite.grid(row=0, column=2, sticky='e')

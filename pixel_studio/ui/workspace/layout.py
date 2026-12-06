@@ -32,9 +32,11 @@ class WorkspaceMixin:
     def _make_ui(self) -> None:
         container = ttk.Frame(self)
         self.editor_frame = container
+        resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
+        assets = resource_root / 'assets' / 'icons'
         self.start_page = StartPage(self, self.project_catalog, self.create_document,
                                     self.open_voxel_mode, self.load_file,
-                                    self.open_recent, self.show_settings)
+                                    self.open_recent, assets / 'star.png')
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
@@ -124,8 +126,6 @@ class WorkspaceMixin:
         self.tool_panel = FloatingToolPanel(self.tool_panes)
         tools = self.tool_panel.content
         self.tool_buttons = {}
-        resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
-        assets = resource_root / 'assets' / 'icons'
         for index, tool in enumerate(('select', 'pencil', 'eraser', 'fill', 'eyedropper', 'pan') + SHAPE_TOOLS):
             title = tr(f'tools.{tool}')
             button = ToolIconButton(tools, assets / f'{tool}.png',
@@ -295,12 +295,14 @@ class WorkspaceMixin:
         if show_home == visible:
             return
         if show_home:
+            self.header.pack_forget()
             self.editor_frame.pack_forget()
             self.start_page.pack(fill='both', expand=True)
             self.start_page.refresh_projects()
             self.start_page.focus_set()
         else:
             self.start_page.pack_forget()
+            self.header.pack(side='top', fill='x')
             self.editor_frame.pack(fill='both', expand=True)
         for panel in (self.palette_sidebar, self.sketch_external, self.history_window,
                       self._shown_tool_panel):

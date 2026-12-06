@@ -31,11 +31,8 @@ class MenuMixin:
     def _make_menu(self) -> None:
         # Styled application menu bar. Native Windows menubars cannot be themed reliably.
         self.header = ttk.Frame(self, style='Header.TFrame')
-        pack_options = {'side': 'top', 'fill': 'x'}
-        if hasattr(self, 'editor_frame'):
-            pack_options['before'] = (self.start_page if self.start_page.winfo_manager()
-                                      else self.editor_frame)
-        self.header.pack(**pack_options)
+        if hasattr(self, 'editor_frame') and self.editor_frame.winfo_manager() == 'pack':
+            self.header.pack(side='top', fill='x', before=self.editor_frame)
         brand = ttk.Frame(self.header, style='Header.TFrame')
         brand.pack(side='left', padx=(16, 22), pady=9)
         ttk.Label(brand, text='◆', foreground=ACCENT_HOVER,

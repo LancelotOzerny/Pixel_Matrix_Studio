@@ -130,9 +130,9 @@ def apply_theme(root, name=None):
                     arrowcolor='#ffffff', bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
                     font=('Segoe UI Semibold', 11), padding=(15, 9))
     style.map('StartAccent.TMenubutton', background=[('active', ACCENT_HOVER)])
-    for star, color in (('StartStar', MUTED), ('Favorite', ACCENT_HOVER)):
-        style.configure(f'{star}.TButton', foreground=color, font=('Segoe UI Symbol', 12),
-                        padding=(4, 1), borderwidth=0)
+    style.configure('StartStar.TButton', padding=(4, 3), borderwidth=0)
+    style.configure('Favorite.StartStar.TButton', background=ACCENT)
+    style.map('Favorite.StartStar.TButton', background=[('active', ACCENT_HOVER)])
     style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL,
                     lightcolor=PANEL, darkcolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])
