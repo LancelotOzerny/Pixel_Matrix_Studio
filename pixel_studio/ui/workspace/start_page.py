@@ -52,13 +52,17 @@ class StartPage(ttk.Frame):
             master.bind(event, self._wheel, add='+')
 
         self.hero = ttk.Frame(content)
-        self.hero.columnconfigure(0, weight=1)
-        self.hero_title = ttk.Label(self.hero, style='StartTitle.TLabel', justify='left')
-        self.hero_title.grid(row=0, column=0, sticky='sw', pady=(8, 4))
-        self.subtitle = ttk.Label(self.hero, style='Muted.TLabel', justify='left')
-        self.subtitle.grid(row=1, column=0, sticky='nw')
-        actions = ttk.Frame(self.hero)
-        actions.grid(row=2, column=0, sticky='sw', pady=(18, 12))
+        # Center the greeting and artwork together in the available content area.
+        hero_body = ttk.Frame(self.hero)
+        hero_body.pack(anchor='center')
+        greeting = ttk.Frame(hero_body)
+        greeting.grid(row=0, column=0)
+        self.hero_title = ttk.Label(greeting, style='StartTitle.TLabel', justify='center', anchor='center')
+        self.hero_title.pack(pady=(8, 4))
+        self.subtitle = ttk.Label(greeting, style='Muted.TLabel', justify='center', anchor='center')
+        self.subtitle.pack()
+        actions = ttk.Frame(greeting)
+        actions.pack(pady=(18, 0))
         self.new_button = ttk.Button(actions, style='Accent.TButton', command=create_project)
         self.new_button.pack(side='left', padx=(0, 10))
         self.open_button = ttk.Button(actions, command=open_dialog, style='StartAction.TButton')
@@ -67,10 +71,10 @@ class StartPage(ttk.Frame):
         self.art_image = ImageTk.PhotoImage(artwork, master=self)
         self.small_art_image = ImageTk.PhotoImage(
             artwork.resize((238, 119), Image.Resampling.NEAREST), master=self)
-        self.art = ttk.Label(self.hero, image=self.art_image)
-        self.art.grid(row=0, column=1, rowspan=3, padx=(12, 0))
-        ttk.Separator(self.hero, style='Start.TSeparator').grid(
-            row=3, column=0, columnspan=2, sticky='ew', pady=(6, 12))
+        self.art = ttk.Label(hero_body, image=self.art_image)
+        self.art.grid(row=0, column=1, padx=(24, 0))
+        self.hero_separator = ttk.Separator(self.hero, style='Start.TSeparator')
+        self.hero_separator.pack(fill='x', pady=25)
 
         toolbar = ttk.Frame(content)
         toolbar.pack(fill='x', pady=(0, 12))
@@ -148,7 +152,7 @@ class StartPage(ttk.Frame):
             artwork = self.art_image if width >= 980 else self.small_art_image
             self.art.configure(image=artwork)
             self.art.grid()
-            art_width = artwork.width() + 12
+            art_width = artwork.width() + 24
         else:
             self.art.grid_remove()
             art_width = 0
@@ -190,12 +194,27 @@ class StartPage(ttk.Frame):
         self.catalog.view = view
         self._save_preferences()
 
-    def _favorite(self, entry):
+    def _favorite(self, entry, card, button):
         try:
-            self.catalog.toggle_favorite(entry)
+            updated = self.catalog.toggle_favorite(entry)
         except OSError as exc:
             messagebox.showwarning(tr('home.catalog_error'), str(exc), parent=self)
-        self.refresh_projects()
+            return
+        if self.section == 'favorites' and not updated.favorite:
+            # Remove only this card and close the gap without reloading previews.
+            card.destroy()
+            remaining = self.cards.winfo_children()
+            for index, widget in enumerate(remaining):
+                row, column = divmod(index, self.columns)
+                widget.grid_configure(row=row, column=column)
+            if not remaining:
+                self._show_empty_projects()
+            return
+        button.configure(image=self.favorite_star if updated.favorite else self.star)
+
+    def _show_empty_projects(self):
+        ttk.Label(self.cards, text=tr('home.no_results' if self.query.get().strip() else 'home.empty'),
+                  style='Muted.TLabel', wraplength=350).grid(sticky='w', columnspan=self.columns, pady=12)
 
     def refresh_projects(self, reset_scroll=False):
         for child in self.cards.winfo_children():
@@ -209,8 +228,7 @@ class StartPage(ttk.Frame):
             self.cards.columnconfigure(column, weight=1, uniform='cards')
         projects = self.catalog.projects(self.section, self.query.get())
         if not projects:
-            ttk.Label(self.cards, text=tr('home.no_results' if self.query.get().strip() else 'home.empty'),
-                      style='Muted.TLabel', wraplength=350).grid(sticky='w', columnspan=self.columns, pady=12)
+            self._show_empty_projects()
         for index, entry in enumerate(projects):
             row, column = divmod(index, self.columns)
             self._make_card(entry).grid(row=row, column=column, sticky='nsew', padx=4, pady=5)
@@ -247,8 +265,8 @@ class StartPage(ttk.Frame):
         date_label = ttk.Label(info, text=date, style='StartDate.TLabel')
         date_label.pack(anchor='w')
         favorite = ttk.Button(card, image=self.favorite_star if entry.favorite else self.star,
-                              style='Card.StartStar.TButton' if compact else 'StartStar.TButton',
-                              command=lambda: self._favorite(entry))
+                              style='Card.StartStar.TButton' if compact else 'StartStar.TButton')
+        favorite.configure(command=lambda: self._favorite(entry, card, favorite))
         if compact:
             favorite.grid(row=0, column=2, sticky='e')
         else:
