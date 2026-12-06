@@ -2,6 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tkinter import ttk
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -96,6 +97,10 @@ class StartPageTests(unittest.TestCase):
         image, = favorite.cget('image')
         self.assertEqual(self.app.tk.call(image, 'get', 8, 8), (255, 207, 72))
         self.assertTrue(self.app.tk.call(image, 'transparency', 'get', 0, 0))
+        style = ttk.Style(self.app)
+        for star_style in ('StartStar.TButton', 'Card.StartStar.TButton'):
+            self.assertEqual(style.lookup(star_style, 'background', ('active',)),
+                             style.lookup(star_style, 'background'))
         self.page.sort.current(2)
         self.page.sort.event_generate('<<ComboboxSelected>>')
         self.page.views['list'].invoke()

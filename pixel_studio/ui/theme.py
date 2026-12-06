@@ -134,7 +134,7 @@ def apply_theme(root, name=None):
     for star_style, background in (('StartStar.TButton', RAISED), ('Card.StartStar.TButton', VIEW_BG)):
         style.configure(star_style, background=background, bordercolor=background,
                         lightcolor=background, darkcolor=background, padding=(4, 3), borderwidth=0)
-        style.map(star_style, background=[('active', HOVER), ('pressed', HOVER)])
+        style.map(star_style, background=[('active', background), ('pressed', background)])
     style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL,
                     lightcolor=PANEL, darkcolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])
