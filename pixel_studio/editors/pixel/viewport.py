@@ -119,7 +119,9 @@ class PixelViewport(tk.Frame):
         self._rendered_document = self.editor.document if self.editor is not None else None
         self._rendered_origin = self._rendered_document.canvas_origin if self._rendered_document else (0, 0)
         self._original = image.convert("RGBA")
-        self._has_transparency = self._original.getchannel("A").getextrema()[0] < 255
+        self._has_transparency = (any(color[3] < 255 for color in self._rendered_document.palette.values())
+                                  if self._rendered_document is not None else
+                                  self._original.getchannel("A").getextrema()[0] < 255)
         self._zoom = min(self.MAX_ZOOM, max(self.MIN_ZOOM, min(16, 600 // max(image.size))))
         self._needs_center = self.canvas.winfo_width() <= 1 or self.canvas.winfo_height() <= 1
         self._redraw(center=True)
@@ -236,6 +238,21 @@ class PixelViewport(tk.Frame):
             self._image_item = self.canvas.create_image(*anchor, image=self._preview,
                                                         anchor="nw", tags="artwork")
 
+    def _update_preview_rows(self, span):
+        if self._preview is None or span is None:
+            return
+        left, top, right, bottom = self._visible_box
+        start, end = max(top, span[0]), min(bottom, span[1])
+        if start >= end:
+            return
+        tile = self._zoom_tile(self._original, (left, start, right, end))
+        if (start, end) == (top, bottom):
+            self._preview.paste(tile)
+        else:
+            changed = ImageTk.PhotoImage(tile, master=self.canvas)
+            self.tk.call(str(self._preview), "copy", str(changed), "-to", 0,
+                         (start - top) * self._zoom, "-compositingrule", "set")
+
     def _change_zoom(self, delta: int, focal: tuple[int, int] | None = None) -> None:
         if self._original is None:
             return
@@ -342,13 +359,14 @@ class PixelViewport(tk.Frame):
                     anchor = (x + (origin[0] - self._rendered_origin[0]) * self._zoom,
                               y + (origin[1] - self._rendered_origin[1]) * self._zoom)
 
-            pixels_changed = document is not previous
-            if pixels_changed:
-                self._original = (document.to_image() if previous is None else
-                                  document.update_image(self._original, previous))
-            transparency = self._has_transparency
-            if pixels_changed:
-                transparency = self._original.getchannel("A").getextrema()[0] < 255
+            changed_rows = None
+            if previous is None:
+                self._original = document.to_image()
+            elif document is not previous:
+                self._original, changed_rows = document.update_image(self._original, previous)
+            # A checkerboard under fully opaque pixels is invisible. Its need can be
+            # determined from the palette without scanning the full alpha channel.
+            transparency = any(color[3] < 255 for color in document.palette.values())
             redraw = (geometry_changed or transparency != self._has_transparency
                       or document.canvas_mode != previous.canvas_mode)
             self._rendered_origin = origin
@@ -357,8 +375,7 @@ class PixelViewport(tk.Frame):
             if redraw:
                 self._redraw(anchor=anchor)
             else:
-                if pixels_changed and self._preview is not None:
-                    self._preview.paste(self._zoom_tile(self._original, self._visible_box))
+                self._update_preview_rows(changed_rows)
                 self._draw_selection()
                 self._draw_shape_preview()
             self.on_change()

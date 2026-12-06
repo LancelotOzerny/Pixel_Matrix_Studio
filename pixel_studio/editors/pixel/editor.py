@@ -310,9 +310,14 @@ class Editor:
         start = max(left, ox)
         end = min(left + width, ox + doc.width)
         if start < end:
+            prefix, suffix = blank[:start - left], blank[end - left:]
+            previous = None
             for y in range(max(top, oy), min(top + height, oy + doc.height)):
                 row = doc.pixels[y - oy]
-                rows[y - top] = blank[:start - left] + row[start - ox:end - ox] + blank[end - left:]
+                if row != previous:
+                    reframed = prefix + row[start - ox:end - ox] + suffix
+                    previous = row
+                rows[y - top] = reframed
         return replace(doc, width=width, height=height, palette=palette,
                        pixels=tuple(rows), metadata=metadata)
 

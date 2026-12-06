@@ -687,6 +687,17 @@ class EditorUITests(unittest.TestCase):
         self.assertTrue(view.tk.getboolean(view.tk.call(
             str(preview), 'transparency', 'get', (98 - left) * view.zoom, (259 - top) * view.zoom)))
 
+    def test_stroke_updates_memory_and_writes_json_on_save(self):
+        before = self.path.read_bytes()
+        from pixel_studio import app
+        with patch.object(app, 'save_document', wraps=app.save_document) as persist:
+            self.drag((0, 0), (3, 0))
+            persist.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertTrue(self.app.save_file())
+            persist.assert_called_once()
+        self.assertEqual(load_document(self.path).to_image().getpixel((3, 0)), BLACK)
+
     def test_pixel_crop_confirmation_can_cancel(self):
         from tkinter import ttk
         from pixel_studio.localization import tr
