@@ -33,6 +33,7 @@ from .ui.workspace.layout import WorkspaceMixin
 from .ui.workspace.docking import DockingMixin
 from .ui.panels.sketch_controller import SketchMixin
 from .projects.manager import ProjectMixin
+from .projects.catalog import ProjectCatalog
 from .editors.pixel.controller import PixelControllerMixin
 from .core.commands import CommandMixin
 
@@ -52,6 +53,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self.project_catalog = ProjectCatalog(self.settings_store.path.with_name('projects.json'))
         apply_theme(self, self.settings.theme)
         self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))
         self.history_window = None
@@ -67,8 +69,10 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self._make_ui()
         self._make_settings_ui()
         self._init_workspace()
+        self._import_recent_projects()
+        self._tab_changed()
         self.protocol("WM_DELETE_WINDOW", self.request_exit)
-        self.file_drop_target = FileDropTarget(self.workspace, self._open_dropped_files)
+        self.file_drop_target = FileDropTarget(self, self._open_dropped_files)
 
     def _set_window_icon(self) -> None:
         # Keep the existing icon.ico in the project root; PyInstaller bundles it.

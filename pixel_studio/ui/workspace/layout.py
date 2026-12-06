@@ -25,13 +25,16 @@ from pixel_studio.settings_schema import FieldType, all_fields, categories
 from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
 from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
+from .start_page import StartPage
 
 
 class WorkspaceMixin:
     def _make_ui(self) -> None:
         container = ttk.Frame(self)
         self.editor_frame = container
-        container.pack(fill='both', expand=True)
+        self.start_page = StartPage(self, self.project_catalog, self.create_document,
+                                    self.open_voxel_mode, self.load_file,
+                                    self.open_recent, self.show_settings)
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
@@ -118,7 +121,6 @@ class WorkspaceMixin:
         self.notebook.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
         self.empty_viewport.set_checkerboard(self.settings.checkerboard_background)
-        self.empty_viewport.pack(fill='both', expand=True)
         self.tool_panel = FloatingToolPanel(self.tool_panes)
         tools = self.tool_panel.content
         self.tool_buttons = {}
@@ -220,6 +222,7 @@ class WorkspaceMixin:
         self._schedule_sketch_height_limit()
 
     def _tab_changed(self, event: tk.Event | None = None) -> None:
+        self._sync_start_page()
         panel=self.palette_panel
         voxel=self.active_voxel
         if voxel is not self._shown_voxel:
@@ -282,8 +285,27 @@ class WorkspaceMixin:
                            name=document.source.name if document.source else document.name))
 
     def show_editor(self) -> None:
+        self._sync_start_page()
         self.deiconify()
         self.lift()
+
+    def _sync_start_page(self):
+        show_home = not (self.tabs or self.voxel_tabs)
+        visible = self.start_page.winfo_manager() == 'pack'
+        if show_home == visible:
+            return
+        if show_home:
+            self.editor_frame.pack_forget()
+            self.start_page.pack(fill='both', expand=True)
+            self.start_page.refresh_projects()
+            self.start_page.focus_set()
+        else:
+            self.start_page.pack_forget()
+            self.editor_frame.pack(fill='both', expand=True)
+        for panel in (self.palette_sidebar, self.sketch_external, self.history_window,
+                      self._shown_tool_panel):
+            if panel is not None and panel.winfo_exists() and panel.winfo_toplevel() == panel:
+                panel.tk.call('wm', 'withdraw' if show_home else 'deiconify', panel._w)
 
     def _view_action(self, action: str) -> None:
         if action == "fit":

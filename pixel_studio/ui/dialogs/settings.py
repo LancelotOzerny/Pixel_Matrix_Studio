@@ -62,6 +62,7 @@ class SettingsMixin:
         for _, viewport in self.tabs.values():
             viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
         self.empty_viewport.canvas.itemconfigure('placeholder', text=tr('viewport.placeholder'))
+        self.start_page.refresh_text()
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self._close_settings()
             self.show_settings()
