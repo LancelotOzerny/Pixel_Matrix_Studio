@@ -63,6 +63,8 @@ class EditorSettings:
     language: str = "ru"
     theme: str = "dark"
     values: dict[str, dict[str, dict[str, object]]] = field(default_factory=_default_values)
+    editor_window_size: tuple[int, int] | None = None
+    editor_window_maximized: bool = False
 
     def __post_init__(self) -> None:
         for color in (self.background_color, self.grid_color):
@@ -87,6 +89,14 @@ class EditorSettings:
         if self.theme not in ('dark', 'light'):
             object.__setattr__(self, 'theme', 'dark')
         object.__setattr__(self, 'values', _merged_values(self.values))
+        size = self.editor_window_size
+        if (isinstance(size, (list, tuple)) and len(size) == 2
+                and all(type(value) is int and 1 <= value <= 32768 for value in size)):
+            object.__setattr__(self, 'editor_window_size', tuple(size))
+        else:
+            object.__setattr__(self, 'editor_window_size', None)
+        if type(self.editor_window_maximized) is not bool:
+            object.__setattr__(self, 'editor_window_maximized', False)
 
     def get(self, section_code: str, group_code: str, setting_code: str):
         field = next((field for field in all_fields()

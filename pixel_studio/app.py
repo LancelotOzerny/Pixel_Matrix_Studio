@@ -30,6 +30,7 @@ from .theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_H
 from .ui.menus.main_menu import MenuMixin
 from .ui.dialogs.settings import SettingsMixin
 from .ui.workspace.layout import WorkspaceMixin
+from .ui.workspace.window_size import WindowSizeMixin
 from .ui.workspace.docking import DockingMixin
 from .ui.panels.sketch_controller import SketchMixin
 from .projects.manager import ProjectMixin
@@ -37,7 +38,7 @@ from .projects.catalog import ProjectCatalog
 from .editors.pixel.controller import PixelControllerMixin
 from .core.commands import CommandMixin
 
-class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
+class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, WindowSizeMixin, DockingMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self._set_window_icon()
@@ -58,6 +59,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, DockingMixin, Ske
         self.tabs: dict[str, tuple[PixelDocument, PixelViewport]] = {}
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
+        self._init_window_sizes()
         self.project_catalog = ProjectCatalog(self.settings_store.path.with_name('projects.json'))
         apply_theme(self, self.settings.theme)
         self.resource_library = ResourceLibrary(self.settings_store.path.with_name('voxel_library.json'))

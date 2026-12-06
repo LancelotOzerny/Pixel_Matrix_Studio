@@ -185,3 +185,29 @@ class StartPageTests(unittest.TestCase):
 
     def test_hero_separator_padding(self):
         self.assertEqual(int(self.page.hero_separator.pack_info()['pady']), 25)
+
+
+    def test_editor_window_size_restored_after_return_to_start_page(self):
+        self.app.geometry('720x480')
+        self.app.update()
+        self.app.open_file(self.pixel)
+        self.app.update()
+        self.app.geometry('920x640')
+        self.app.update()
+        self.app.close_tab()
+        self.app.update()
+        self.assertEqual((self.app.winfo_width(), self.app.winfo_height()), (720, 480))
+        self.assertEqual(self.store.load().editor_window_size, (920, 640))
+        self.app.geometry('760x500')
+        self.app.update()
+        self.app._create_document(16, 16)
+        self.app.update()
+        self.assertEqual((self.app.winfo_width(), self.app.winfo_height()), (920, 640))
+
+    def test_saved_editor_window_size_used_on_open(self):
+        from dataclasses import replace
+        self.app.settings = replace(self.app.settings, editor_window_size=(900, 600))
+        self.store.save(self.app.settings)
+        self.app.open_file(self.voxel)
+        self.app.update()
+        self.assertEqual((self.app.winfo_width(), self.app.winfo_height()), (900, 600))

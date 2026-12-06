@@ -353,6 +353,8 @@ class ProjectMixin:
             viewport.finish()
             if not self._confirm_close(key):
                 return
+        if self.tabs or self.voxel_tabs:
+            self._save_editor_window_size()
         if hasattr(self, 'workspace_store'):
             self._persist_workspace()
         self.destroy()

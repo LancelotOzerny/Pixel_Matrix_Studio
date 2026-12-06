@@ -294,12 +294,16 @@ class WorkspaceMixin:
         if show_home == visible:
             return
         if show_home:
+            if visible is False and self._home_window_size is not None:
+                self._save_editor_window_size()
+                self._restore_home_window_size()
             self.header.pack_forget()
             self.editor_frame.pack_forget()
             self.start_page.pack(fill='both', expand=True)
             self.start_page.refresh_projects()
             self.start_page.focus_set()
         else:
+            self._restore_editor_window_size()
             self.start_page.pack_forget()
             self.header.pack(side='top', fill='x')
             self.editor_frame.pack(fill='both', expand=True)
