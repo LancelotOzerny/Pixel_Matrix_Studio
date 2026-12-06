@@ -42,17 +42,15 @@ class ToolsMixin:
         return 'break'
 
     def update_scene_mode_tools(self):
-        self.move_button.pack_forget()
-        self.orbit_button.pack_forget()
-        self.template_label.pack_forget()
-        for button in self.tool_buttons.values():
+        controls = [*self.tool_buttons.values(), self.orbit_button, self.move_button, self.template_label]
+        for button in controls:
             button.pack_forget()
-        if self.is_edit_mode():
-            for button in self.tool_buttons.values():
-                button.pack(pady=1)
-            self.orbit_button.pack(fill='x', pady=1)
-        else:
-            self.move_button.pack(pady=1)
+            button.grid_forget()
+        visible = [*self.tool_buttons.values(), self.orbit_button] if self.is_edit_mode() else [self.move_button]
+        for index, button in enumerate(visible):
+            self.floating_tools._grid_positions[button] = (0, index)
+            button.grid(row=index, column=0, padx=2, pady=3)
+        if not self.is_edit_mode():
             self.move_button.set_active(True)
         self.floating_tools.reflow()
 

@@ -39,6 +39,7 @@ class DockingMixin:
         self._bind_dock_handle(self.grouped_sketch_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.grouped_hierarchy_handle, 'hierarchy', self.editor_panes)
         self._bind_dock_handle(self.grouped_history_handle, 'history', self.history_panes)
+        self._bind_dock_handle(self.grouped_tools_handle, 'tools', self.tool_panes)
         self._bind_dock_handle(self.sketch_drag_handle, 'sketch', self.reference_panes)
         self._bind_dock_handle(self.external_sketch_handle, 'sketch', self.reference_panes)
         self.reference_panes.bind('<ButtonRelease-1>', self._remember_sketch_size, add='+')
@@ -230,6 +231,10 @@ class DockingMixin:
 
     def _resolve_dock_drop(self, drag, x, y):
         if drag[0] == 'tools':
+            if self._inside(self.palette_sidebar, x, y):
+                relative = self._panel_drop_target(self.palette_sidebar, 'tools_sidebar', x, y)
+                if relative is not None:
+                    return relative
             position = self._drop_position(self.tool_panes, x, y)
             canvas = self._shown_tool_panel._target
             if position == 'floating' and canvas is not None and self._inside(canvas, x, y):
@@ -269,9 +274,22 @@ class DockingMixin:
                 self._select_panel_tab('hierarchy')
             elif event.widget is self.grouped_history_handle:
                 self._select_panel_tab('history')
+            elif event.widget is self.grouped_tools_handle:
+                self._select_panel_tab('tools')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
         if panel == 'tools':
+            if target == 'tools_sidebar':
+                self._workspace_layout['tool_target'] = 'sidebar'
+                self._workspace_layout['tool_anchor'] = position
+                self._workspace_layout['tools'] = True
+                self._tool_dock_signature = None
+                self._apply_tools()
+                if position == 'tab':
+                    self._select_panel_tab('tools')
+                self._sync_hierarchy_group()
+                self._persist_workspace()
+                return
             if position == 'free':
                 canvas = self._shown_tool_panel._target
                 mode = '3D' if self.active_voxel else '2D'
@@ -322,6 +340,10 @@ class DockingMixin:
             if old_position == 'floating':
                 layout['geometry']['history'] = old_geometry
             self._history_group_signature = None
+        if layout['tool_target'] == 'sidebar':
+            layout['tool_target'] = 'editor'
+            layout['tool_anchor'] = old_position
+            self._tool_dock_signature = None
         self._selected_panel_tab = 'sidebar'
 
     def _float_panel(self, widget, key, title):
@@ -602,10 +624,11 @@ class DockingMixin:
         # for actual tabs; it must not sit above unrelated split panels.
         history_tabbed = (layout['history_target'] == 'sidebar' and layout['history'] != 'hidden'
                           and layout['history_relative'] == 'tab')
-        shared = tabbed or self._sketch_tabbed_active or history_tabbed
+        tools_tabbed = layout['tools'] and layout['tool_target'] == 'sidebar' and layout['tool_anchor'] == 'tab'
+        shared = tabbed or self._sketch_tabbed_active or history_tabbed or tools_tabbed
         if shared:
             if not self.panel_tab_bar.winfo_manager():
-                self.panel_tab_bar.pack(fill='x', padx=4, pady=3, before=self.history_group)
+                self.panel_tab_bar.pack(fill='x', padx=4, pady=3, before=self.tools_group)
             self.palette_local_handle.pack_forget()
         else:
             self.panel_tab_bar.pack_forget()
@@ -670,7 +693,8 @@ class DockingMixin:
         mode = '3D' if voxel is not None else '2D'
         anchor = layout['tool_anchor']
         visible = layout['tools']
-        signature = (str(panel), anchor, visible)
+        grouped = visible and layout['tool_target'] == 'sidebar' and layout['sidebar'] != 'hidden'
+        signature = (str(panel), anchor, visible, grouped, self._selected_panel_tab if grouped and anchor == 'tab' else None)
         if signature == self._tool_dock_signature:
             panel.attach(canvas)
             return
@@ -678,8 +702,9 @@ class DockingMixin:
         self._tool_dock_signature = signature
         if old is not None and old.winfo_exists():
             old.set_visible(False)
-            if str(old) in tuple(map(str, self.tool_panes.panes())):
-                self.tool_panes.forget(old)
+            for host in (self.tool_panes, self.tools_group):
+                if str(old) in tuple(map(str, host.panes())):
+                    host.forget(old)
             if old.winfo_toplevel() == old:
                 old.tk.call('wm', 'forget', old._w)
             if old is not panel:
@@ -692,12 +717,27 @@ class DockingMixin:
             lambda event: self._start_dock_drag(event, 'tools', self.tool_panes),
             self._move_dock_drag, self._finish_dock_drag)
         panel.surface.bind('<Button-3>', lambda event: self._dock_context(event, 'tools'))
-        position = anchor if visible and anchor != 'free' else 'hidden'
+        position = anchor if visible and anchor != 'free' and not grouped else 'hidden'
         width, height = panel.preferred_size(anchor)
         size = width if anchor in ('left', 'right') else height
         dock_pair(self.tool_panes, self.history_panes, panel, position, size, minimum=min(size, 48))
+        for child in self.tools_group.panes():
+            self.tools_group.forget(child)
+        if grouped and anchor == 'tab':
+            self.tools_group.add(panel if self._selected_panel_tab == 'tools' else self.history_group, stretch='always', minsize=0)
+            self.grouped_tools_handle.pack(side='left', padx=(3, 0))
+            self.grouped_tools_handle.configure(style='CardTitle.TLabel' if self._selected_panel_tab == 'tools' else 'Muted.TLabel')
+        else:
+            self.grouped_tools_handle.pack_forget()
+            if grouped:
+                self.tools_group.configure(orient='horizontal' if anchor in ('left', 'right') else 'vertical')
+                if anchor in ('left', 'top'):
+                    self.tools_group.add(panel, minsize=48, stretch='never', **{'width' if anchor == 'left' else 'height': size})
+            self.tools_group.add(self.history_group, stretch='always', minsize=0)
+            if grouped and anchor in ('right', 'bottom'):
+                self.tools_group.add(panel, minsize=48, stretch='never', **{'width' if anchor == 'right' else 'height': size})
         panel.set_visible(visible)
-        if visible and anchor == 'floating':
+        if visible and anchor == 'floating' and not grouped:
             if 'tools' not in layout['geometry']:
                 layout['geometry']['tools'] = self._geometry_string((self.winfo_rootx()+80,
                     self.winfo_rooty()+80, width, height))
@@ -718,11 +758,13 @@ class DockingMixin:
             self._capture_floating_geometry()
             self._workspace_layout['tools'] = position != 'hidden'
             if position != 'hidden':
+                self._workspace_layout['tool_target'] = 'editor'
                 self._workspace_layout['tool_anchor'] = position
             if geometry is not None:
                 self._workspace_layout['geometry']['tools'] = geometry
             self._tool_dock_signature = None
             self._apply_tools()
+            self._sync_hierarchy_group()
             self._persist_workspace()
             return
         if panel == 'sketch':

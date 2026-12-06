@@ -13,7 +13,7 @@ DEFAULT = {'sidebar': 'right', 'hierarchy': 'right', 'tools': True,
            'hierarchy_target': 'editor', 'hierarchy_relative': 'tab',
            'history': 'hidden', 'history_width': 300, 'history_height': 240,
            'history_target': 'editor', 'history_relative': 'tab',
-           'tool_anchor': 'free', 'tool_xy': {'2D': [11, 16], '3D': [11, 16]}}
+           'tool_target': 'editor', 'tool_anchor': 'free', 'tool_xy': {'2D': [11, 16], '3D': [11, 16]}}
 
 def normalize(raw):
     raw = raw if isinstance(raw, dict) else {}
@@ -60,7 +60,9 @@ def normalize(raw):
         result['history_target'] = raw['history_target']
     if raw.get('history_relative') in ('left', 'right', 'top', 'bottom', 'tab'):
         result['history_relative'] = raw['history_relative']
-    if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom', 'floating'):
+    if raw.get('tool_target') in ('editor', 'sidebar'):
+        result['tool_target'] = raw['tool_target']
+    if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom', 'floating', 'tab'):
         result['tool_anchor'] = raw['tool_anchor']
     if isinstance(raw.get('tool_xy'), dict):
         for mode in ('2D', '3D'):

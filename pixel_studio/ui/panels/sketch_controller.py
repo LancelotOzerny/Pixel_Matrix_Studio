@@ -117,6 +117,7 @@ class SketchMixin:
         self._update_panel_tab_headers()
         self._sync_hierarchy_group()
         self._sync_history_group()
+        self._apply_tools()
 
     def _update_panel_tab_headers(self):
         tabbed = self._sketch_tabbed_active

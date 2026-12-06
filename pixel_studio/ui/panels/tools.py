@@ -68,7 +68,7 @@ class FloatingToolPanel(tk.Frame):
     def __init__(self, master):
         super().__init__(master, bg=theme.BG, bd=0, highlightthickness=0)
         self.surface = tk.Canvas(self, highlightthickness=0, borderwidth=0, bg=theme.BG)
-        self.surface.pack(anchor='nw')
+        self.surface.pack(fill='both', expand=True)
         self.content = tk.Frame(self.surface, bg=PANEL)
         self._content_item = self.surface.create_window(5, 15, window=self.content, anchor='nw')
         self._visible = True
@@ -78,10 +78,13 @@ class FloatingToolPanel(tk.Frame):
         self._position = (11, 16)
         self._anchor = 'free'
         self._grid_positions = {}
+        self._columns = None
+        self._layout_busy = False
         self._destroying = False
         self._drag_origin = None
         self.drag_handlers = None
         self.content.bind('<Configure>', self._layout)
+        self.surface.bind('<Configure>', self._layout)
         self.surface.bind('<ButtonPress-1>', self._start_drag)
         self.surface.bind('<B1-Motion>', self._drag)
         self.surface.bind('<ButtonRelease-1>', self._end_drag)
@@ -128,31 +131,27 @@ class FloatingToolPanel(tk.Frame):
         super().destroy()
 
     def refresh_theme(self):
+        self.configure(bg=PANEL)
+        self.surface.configure(bg=PANEL)
         self.content.configure(bg=PANEL)
-        background = theme.BG
-        if self._anchor == 'free' and self._target is not None and self._target.winfo_exists():
-            background = self._target.cget('bg')
-        self.configure(bg=background)
-        self.surface.configure(bg=background)
         self._layout()
 
     def _layout(self, event=None):
-        width = self.content.winfo_reqwidth() + 10
-        height = self.content.winfo_reqheight() + 21
-        self.surface.configure(width=width, height=height)
-        self.surface.delete('chrome')
-        radius = 10
-        x, y, right, bottom = 1.5, 1.5, width - 2.5, height - 2.5
-        self.surface.create_polygon(
-            x + radius, y, right - radius, y, right, y, right, y + radius,
-            right, bottom - radius, right, bottom, right - radius, bottom,
-            x + radius, bottom, x, bottom, x, bottom - radius, x, y + radius, x, y,
-            smooth=True, splinesteps=16, fill=PANEL, outline=BORDER, tags='chrome')
-        self.surface.tag_lower('chrome', self._content_item)
-        self.surface.delete('handle')
-        self.surface.create_rectangle(5, 4, width - 5, 14, fill=PANEL, outline='', tags='handle')
-        self.surface.create_line(width / 2 - 8, 9, width / 2 + 8, 9, fill=MUTED, tags='handle')
-        self._place()
+        if self._layout_busy or self._destroying:
+            return
+        self._layout_busy = True
+        try:
+            self.reflow()
+            if self._anchor == 'free':
+                width, height = self.preferred_size('free')
+                self.surface.configure(width=width, height=height)
+            width = max(1, self.surface.winfo_width())
+            self.surface.delete('handle')
+            self.surface.create_rectangle(0, 0, width, 15, fill=PANEL, outline='', tags='handle')
+            self.surface.create_line(width/2-8, 8, width/2+8, 8, fill=MUTED, tags='handle')
+            self._place()
+        finally:
+            self._layout_busy = False
 
     def _grid_buttons(self):
         buttons = self.content.grid_slaves()
@@ -162,36 +161,46 @@ class FloatingToolPanel(tk.Frame):
                 self._grid_positions[button] = (int(info['column']), int(info['row']))
         return sorted(buttons, key=lambda button: self._grid_positions[button])
 
+    @staticmethod
+    def column_count(width, count, cell=48):
+        return max(1, min(max(1, count), (max(0, width-10))//cell))
+
     def reflow(self):
-        horizontal = self._anchor in ('top', 'bottom')
-        for index, button in enumerate(self._grid_buttons()):
-            column, row = self._grid_positions[button]
-            button.grid_configure(column=index if horizontal else column,
-                                  row=0 if horizontal else row)
-        for button in self.content.pack_slaves():
-            button.pack_configure(side='left' if horizontal else 'top',
-                                  fill='none' if horizontal else 'x', padx=1, pady=1)
+        buttons = self._grid_buttons()
+        packed = list(self.content.pack_slaves())
+        all_buttons = buttons or packed
+        if not all_buttons:
+            return
+        width = self.surface.winfo_width()
+        if self._anchor == 'free':
+            width = self.preferred_size('free')[0]
+        cell = max(48, max(button.winfo_reqwidth()+4 for button in all_buttons))
+        cols = self.column_count(width, len(all_buttons), cell)
+        # 3D controls use pack for their mode-specific visibility. Arrange
+        # them with place inside a fixed-size content frame instead of
+        # changing their geometry manager; mode switching retains pack.
+        if buttons:
+            for index, button in enumerate(buttons):
+                row, col = divmod(index, cols)
+                info = button.grid_info()
+                if int(info['row']) != row or int(info['column']) != col:
+                    button.grid_configure(row=row, column=col)
+        elif packed:
+            # 3D mode switching still owns visibility; its controller uses
+            # the same grid helper for the currently visible buttons.
+            for index, button in enumerate(packed):
+                self._grid_positions[button] = (0, index)
+                button.pack_forget()
+                button.grid(row=index//cols, column=index%cols, padx=2, pady=3)
+        self._columns = cols
 
     def preferred_size(self, anchor):
-        horizontal = anchor in ('top', 'bottom')
-        buttons = self._grid_buttons()
-        if buttons:
-            cells = [(button.winfo_reqwidth()+4, button.winfo_reqheight()+6) for button in buttons]
-            if horizontal:
-                return sum(w for w,h in cells)+10, max(h for w,h in cells)+21
-            cols, rows = {}, {}
-            for button, (width,height) in zip(buttons, cells):
-                col,row = self._grid_positions[button]
-                cols[col] = max(cols.get(col,0), width)
-                rows[row] = max(rows.get(row,0), height)
-            return sum(cols.values())+10, sum(rows.values())+21
-        cells = [(button.winfo_reqwidth()+2, button.winfo_reqheight()+2)
-                 for button in self.content.pack_slaves()]
-        if not cells:
-            return 60, 60
-        if horizontal:
-            return sum(w for w,h in cells)+10, max(h for w,h in cells)+21
-        return max(w for w,h in cells)+10, sum(h for w,h in cells)+21
+        buttons = self._grid_buttons() or self.content.pack_slaves()
+        count = max(1, len(buttons))
+        cell_w = max([48] + [b.winfo_reqwidth()+4 for b in buttons])
+        cell_h = max([48] + [b.winfo_reqheight()+6 for b in buttons])
+        cols = count if anchor in ('top', 'bottom') else min(count, 2 if anchor == 'free' else 1)
+        return cols*cell_w+10, ((count+cols-1)//cols)*cell_h+21
 
     @staticmethod
     def edge_at(x, y, width, height, margin=24):
@@ -229,7 +238,7 @@ class FloatingToolPanel(tk.Frame):
         tk.Misc.lift(self)
 
     def _start_drag(self, event):
-        if event.y > 15 or 'handle' not in self.surface.gettags('current'):
+        if event.y > 15:
             return
         self._drag_origin = (event.x_root, event.y_root, *self._position)
         if self.drag_handlers:
