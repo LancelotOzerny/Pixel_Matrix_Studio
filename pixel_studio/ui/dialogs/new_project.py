@@ -8,10 +8,11 @@ from pixel_studio.ui import theme
 
 
 class NewProjectDialog(tk.Toplevel):
-    def __init__(self, parent, create, kind='2D'):
+    def __init__(self, parent, create, kind='2D', *, bounds=None):
         super().__init__(parent)
         self.withdraw()
-        self.title(tr('new_project.title'))
+        self.title_key = 'canvas_bounds.title' if bounds else 'new_project.title'
+        self.title(tr(self.title_key))
         self.transient(parent)
         self.overrideredirect(True)
         self.resizable(False, False)
@@ -19,17 +20,22 @@ class NewProjectDialog(tk.Toplevel):
         self.parent = parent
         self.create = create
         self.kind = tk.StringVar(master=self, value=kind)
-        self.mode = tk.StringVar(master=self, value='fixed' if kind == '2D' else 'dynamic')
-        self.dimensions = [tk.StringVar(master=self, value=value) for value in ('16', '16', '16')]
+        self.editing = bounds is not None
+        mode = bounds['mode'] if bounds else ('fixed' if kind == '2D' else 'dynamic')
+        size = bounds['size'] if bounds else (16, 16, 16)
+        self.mode = tk.StringVar(master=self, value=mode)
+        self.dimensions = [tk.StringVar(master=self, value=str(value)) for value in size]
         form = ttk.Frame(self, padding=20)
         form.pack(fill='both', expand=True, padx=1, pady=1)
         heading = ttk.Frame(form)
         heading.pack(fill='x', pady=(0, 16))
-        ttk.Label(heading, text=tr('new_project.title'), style='Section.TLabel').pack(side='left')
+        ttk.Label(heading, text=tr(self.title_key), style='Section.TLabel').pack(side='left')
         ttk.Button(heading, text='×', width=3, command=self.destroy).pack(side='right')
-        ttk.Label(form, text=tr('new_project.kind')).pack(anchor='w')
+        if not self.editing:
+            ttk.Label(form, text=tr('new_project.kind')).pack(anchor='w')
         types = ttk.Frame(form)
-        types.pack(fill='x', pady=(4, 14))
+        if not self.editing:
+            types.pack(fill='x', pady=(4, 14))
         self.kind_buttons = {}
         for index, (value, label) in enumerate((('2D', 'PixelArt 2D'), ('3D', 'VoxelArt 3D'))):
             types.columnconfigure(index, weight=1, uniform='project_kind')
@@ -69,7 +75,7 @@ class NewProjectDialog(tk.Toplevel):
         buttons = self.buttons
         buttons.pack(fill='x', pady=(8, 0))
         ttk.Button(buttons, text=tr('new_document.cancel'), command=self.destroy).pack(side='right')
-        ttk.Button(buttons, text=tr('new_document.create'), style='Accent.TButton',
+        ttk.Button(buttons, text=tr('image.apply' if self.editing else 'new_document.create'), style='Accent.TButton',
                    command=self.submit).pack(side='right', padx=(0, 8))
         self.kind.trace_add('write', self._sync_dimensions)
         self.mode.trace_add('write', self._sync_dimensions)
@@ -80,7 +86,7 @@ class NewProjectDialog(tk.Toplevel):
         self.deiconify()
         self.grab_set()
         self.focus_set()
-        self.kind_buttons[kind].focus_set()
+        (self.inputs[0] if self.editing else self.kind_buttons[kind]).focus_set()
 
     def _center(self):
         self.update_idletasks()
@@ -96,9 +102,9 @@ class NewProjectDialog(tk.Toplevel):
                 button.configure(style='Selected.ProjectChoice.TButton' if value == selected
                                  else 'ProjectChoice.TButton')
         count = 2 if self.kind.get() == '2D' else 3
-        fixed = self.mode.get() == 'fixed'
+        editable = self.editing or self.mode.get() == 'fixed'
         for index, (entry, label) in enumerate(zip(self.inputs, self.axis_labels)):
-            enabled = fixed and index < count
+            enabled = editable and index < count
             entry.configure(to=4096 if count == 2 else 128,
                             state='normal' if enabled else 'disabled')
             label.configure(style='TLabel' if enabled else 'Muted.TLabel')
@@ -107,11 +113,15 @@ class NewProjectDialog(tk.Toplevel):
         kind, mode = self.kind.get(), self.mode.get()
         count = 2 if kind == '2D' else 3
         try:
-            size = ((16,) * count if mode == 'dynamic' else
+            size = ((16,) * count if mode == 'dynamic' and not self.editing else
                     tuple(int(value.get()) for value in self.dimensions[:count]))
+            if self.editing:
+                if self.create(kind, mode, size, self):
+                    self.destroy()
+                return
             project_bounds(kind, mode, size)
         except ValueError:
-            messagebox.showerror(tr('new_project.title'), tr('new_project.invalid'), parent=self)
+            messagebox.showerror(tr(self.title_key), tr('new_project.invalid'), parent=self)
             return
         self.destroy()
         self.create(kind, mode, size)

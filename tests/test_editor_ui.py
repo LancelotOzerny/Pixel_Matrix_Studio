@@ -603,6 +603,101 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(voxel.world_offset, old)
         self.assertFalse(self.errors)
 
+    def test_dynamic_pixel_stroke_and_resize_preserve_world_camera(self):
+        self.app.resize_document(4, 3, mode='dynamic')
+        original = self.event(0, 0)
+        outside = self.event(-2, -1)
+        self.view._press(original)
+        self.view._motion(outside)
+        self.view._release(outside)
+        doc = self.app.document
+        self.assertEqual(doc.canvas_origin, (-2, -1))
+        self.assertEqual(self.view.pixel_at(original), (2, 1))
+        self.assertEqual(self.view.pixel_at(outside), (0, 0))
+        self.assertEqual(doc.to_image().getpixel((0, 0)), BLACK)
+        zoom = self.view.zoom
+        self.app.resize_document(12, 8, ('right', 'bottom'), mode='fixed')
+        self.assertEqual(self.view.pixel_at(original), (8, 5))
+        self.assertEqual(self.view.zoom, zoom)
+        self.assertFalse(self.errors)
+
+    def test_pixel_crop_confirmation_can_cancel(self):
+        from tkinter import ttk
+        from pixel_studio.localization import tr
+
+        before = self.app.document
+        self.app.show_resize_dialog()
+        dialog = next(widget for widget in self.app.winfo_children() if isinstance(widget, tk.Toplevel))
+        form = dialog.winfo_children()[0]
+        for field in (widget for widget in form.winfo_children() if isinstance(widget, ttk.Spinbox)):
+            field.delete(0, 'end')
+            field.insert(0, '1')
+        buttons = form.grid_slaves(row=4)[0]
+        apply = next(button for button in buttons.winfo_children() if button.cget('text') == tr('image.apply'))
+        with patch('pixel_studio.editors.pixel.controller.messagebox.askyesno',
+                   side_effect=(False, True)) as confirm:
+            apply.invoke()
+            self.assertEqual(self.app.document, before)
+            self.assertTrue(dialog.winfo_exists())
+            apply.invoke()
+        self.assertEqual(confirm.call_count, 2)
+        self.assertEqual((self.app.document.width, self.app.document.height), (1, 1))
+        self.app.history_action('undo')
+        self.assertEqual(self.app.document, before)
+
+    def test_voxel_fixed_limits_edits_and_free_expands_scene(self):
+        self.app._create_project('3D', 'fixed', (1, 1, 1))
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.apply_at(((0, 0, 0), (-1, 0, 0)), '0.5', '#ff0000')
+        voxel.move_scene_selection((1, 0, 0))
+        voxel.create_scene_object(0)
+        self.assertEqual(len(voxel.scene_geometry()), 1)
+        self.assertFalse(voxel.undo_stack)
+
+        def camera():
+            return (tuple(t + n for t, n in zip(voxel.target, voxel.world_offset)),
+                    voxel.zoom, voxel.camera_distance, voxel.angle, voxel.elevation)
+
+        before = camera()
+        voxel.show_bounds_dialog()
+        dialog = next(widget for widget in self.app.winfo_children() if hasattr(widget, 'mode_buttons'))
+        dialog.mode_buttons['dynamic'].invoke()
+        dialog.submit()
+        voxel.apply_at(((0, 0, 0), (-1, 0, 0)), '0.5', '#ff0000')
+        self.assertEqual(voxel.canvas_bounds['origin'], [-1, 0, 0])
+        self.assertEqual(voxel.canvas_bounds['size'], [2, 1, 1])
+        self.assertEqual(voxel.scene_geometry().heights[(-1, 0, 0)], 2)
+        self.assertEqual(camera(), before)
+
+        voxel.show_bounds_dialog()
+        dialog = next(widget for widget in self.app.winfo_children() if hasattr(widget, 'mode_buttons'))
+        dialog.mode_buttons['fixed'].invoke()
+        dialog.dimensions[0].set('1')
+        with patch('pixel_studio.editors.voxel.project.messagebox.askyesno',
+                   side_effect=(False, True)) as confirm:
+            dialog.submit()
+            self.assertEqual(len(voxel.scene_geometry()), 2)
+            dialog.submit()
+        self.assertEqual(confirm.call_count, 2)
+        self.assertEqual(voxel.canvas_bounds['mode'], 'fixed')
+        self.assertEqual(list(voxel.scene_geometry()), [(-1, 0, 0)])
+        self.assertEqual(camera(), before)
+
+        voxel.path = self.path.with_name('scene.json')
+        self.assertTrue(voxel.save())
+        old_bounds = voxel.canvas_bounds
+        saved = json.loads(voxel.path.read_text(encoding='utf-8'))
+        voxel.history()
+        self.assertEqual(voxel.canvas_bounds['mode'], 'dynamic')
+        self.assertEqual(len(voxel.scene_geometry()), 2)
+        self.assertEqual(camera(), before)
+        voxel.set_text(saved)
+        self.assertEqual(voxel.canvas_bounds, old_bounds)
+        self.assertEqual(voxel.scene_geometry().heights[(-1, 0, 0)], 2)
+        self.assertFalse(self.errors)
+
 
 if __name__ == '__main__':
     unittest.main()

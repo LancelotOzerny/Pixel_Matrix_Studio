@@ -36,7 +36,9 @@ from .history import SceneHistoryMixin
 from .resources import ResourceMixin
 from .project import VoxelProjectMixin
 
-class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, SelectionMixin, ToolsMixin, SceneHistoryMixin, ResourceMixin, VoxelProjectMixin, ttk.Frame):
+from .bounds import VoxelBoundsMixin
+
+class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, SelectionMixin, ToolsMixin, SceneHistoryMixin, ResourceMixin, VoxelProjectMixin, VoxelBoundsMixin, ttk.Frame):
     def __init__(self, master, parent):
         super().__init__(master)
         self.parent = parent

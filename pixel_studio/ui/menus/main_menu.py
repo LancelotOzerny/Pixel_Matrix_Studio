@@ -52,7 +52,7 @@ class MenuMixin:
             (tr('menu.editor'), [(tr('menu.undo'), lambda: self.history_action('undo')),
                            (tr('menu.redo'), lambda: self.history_action('redo')),
                            (tr('menu.settings'), self.show_settings)]),
-            (tr('menu.image'), [(tr('image.resize'), self.show_resize_dialog),
+            (tr('menu.image'), [(tr('canvas_bounds.title'), self.show_resize_dialog),
                                  (tr('image.duplicate'), self.duplicate_document)]),
             (tr('menu.view'), [(tr('menu.checkerboard'), self.toggle_checkerboard, 'check'),
                      (tr('sketch.open'), self.open_sketch),
@@ -121,7 +121,7 @@ class MenuMixin:
             [(tr('menu.undo'),lambda:voxel.history()),(tr('menu.redo'),lambda:voxel.history(True)),
              ('Выделить всё',voxel.select_all),('Снять выделение',voxel.clear_selection),
              (tr('menu.settings'),self.show_settings)],
-            [('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
+            [(tr('canvas_bounds.title'), voxel.show_bounds_dialog), ('Экспорт OBJ',voxel.export),('Создать шаблон',voxel.create_template)],
             [(tr('menu.zoom_in'),lambda:voxel.scale(1.12)),(tr('menu.zoom_out'),lambda:voxel.scale(1/1.12)),
              (tr('menu.fit'),voxel.reset_view),(tr('menu.center'),voxel.reset_view),
              ('Настройки сетки',voxel.configure_grid),(tr('sketch.open'),self.open_sketch),('История',self.show_history)]

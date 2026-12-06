@@ -21,6 +21,10 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
+from .bounds import world_cells
+from pixel_studio.core.localization import tr
+from pixel_studio.projects.bounds import contains
+
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
@@ -180,6 +184,22 @@ class RendererMixin:
                         points[index] = tuple(x + (y - x) * amount for x,y in zip(start,end))
                 painter.line([project(point) for point in points], fill=self.grid_color, width=1)
 
+    def draw_canvas_bounds(self, painter, project, in_front):
+        bounds = self.canvas_bounds
+        if bounds['mode'] != 'fixed':
+            return
+        low = tuple(origin - offset - size / 2 for origin, offset, size in
+                    zip(bounds['origin'], self.world_offset, self.size))
+        vertices = [tuple(low[axis] + (bounds['size'][axis] if mask & (1 << axis) else 0)
+                          for axis in range(3)) for mask in range(8)]
+        for index, vertex in enumerate(vertices):
+            for bit in (1, 2, 4):
+                other = index ^ bit
+                if index < other:
+                    edge = vertex, vertices[other]
+                    if in_front(edge):
+                        painter.line([project(point) for point in edge], fill=ACCENT, width=1)
+
     def draw_axes(self, height, right, down):
         self.canvas.delete('axes')
         x, y, length = 53, height - 49, 31
@@ -306,6 +326,7 @@ class RendererMixin:
                     lambda value: max(0, 205 - value * 2)).resize((iw, ih))
                 image = Image.composite(background, image, fade)
                 painter = ImageDraw.Draw(image)
+            self.draw_canvas_bounds(painter, project, in_front)
             visible=[]
             for axis,sign,pts,center,fill in faces:
                 if sign*toward_camera(axis, center)<=1e-8 or not in_front(pts):
@@ -338,9 +359,11 @@ class RendererMixin:
                 if self._ghost_cache is None or self._ghost_cache[0]!=cache_key:
                     size,stamp=self.template_voxels
                     ghost=template_placement(cell,normal,size,stamp)
-                    valid=placement_valid(self.voxels,ghost)
-                    self._ghost_cache=(cache_key,valid,list(surface_faces(ghost)))
-                _,valid,ghost_faces=self._ghost_cache
+                    inside = self.canvas_bounds['mode'] == 'dynamic' or all(
+                        contains(self.canvas_bounds, point) for point in world_cells(ghost, self.world_offset))
+                    valid = inside and placement_valid(self.voxels, ghost)
+                    self._ghost_cache = (cache_key, valid, inside, list(surface_faces(ghost)))
+                _, valid, inside, ghost_faces = self._ghost_cache
                 overlay=image.copy()
                 brush=ImageDraw.Draw(overlay)
                 items=[]
@@ -355,7 +378,10 @@ class RendererMixin:
                 for _,points,fill in sorted(items,key=lambda f:f[0]):
                     brush.polygon([project(p) for p in points],fill=fill)
                 image=Image.blend(image,overlay,0.48)
-                hint=' | Шаблон: '+('ЛКМ — установить' if valid else 'пересечение или превышение размера')
+                if not inside:
+                    hint = ' | ' + tr('canvas_bounds.outside')
+                else:
+                    hint = ' | Шаблон: ' + ('ЛКМ — установить' if valid else 'пересечение или превышение размера')
             else:
                 x,y,z=cell
                 height=self.voxels.heights.get(cell,4)/4

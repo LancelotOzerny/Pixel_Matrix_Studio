@@ -35,6 +35,9 @@ class PixelViewport(tk.Frame):
         self._selection_preview: ImageTk.PhotoImage | None = None
         self._zoom = 12
         self._image_item: int | None = None
+        self._rendered_origin = (0, 0)
+        self._clipped_preview = False
+        self._visible_box = (0, 0, 0, 0)
         self._needs_center = False
         self._view_centered = True
         self._canvas_size = (1, 1)
@@ -90,6 +93,7 @@ class PixelViewport(tk.Frame):
                                      width=1, tags=("artwork", "grid"))
 
     def set_image(self, image: Image.Image) -> None:
+        self._rendered_origin = self.editor.document.canvas_origin if self.editor is not None else (0, 0)
         self._original = image.convert("RGBA")
         self._has_transparency = self._original.getchannel("A").getextrema()[0] < 255
         self._zoom = min(self.MAX_ZOOM, max(self.MIN_ZOOM, min(16, 600 // max(image.size))))
@@ -148,6 +152,8 @@ class PixelViewport(tk.Frame):
             elif min(previous) > 1 and size != previous:
                 self.canvas.move("artwork", (size[0] - previous[0]) / 2,
                                  (size[1] - previous[1]) / 2)
+            if self._clipped_preview:
+                self._redraw()
 
     def _redraw(self, center: bool = False, anchor: tuple[float, float] | None = None) -> None:
         if self._original is None:
@@ -158,18 +164,46 @@ class PixelViewport(tk.Frame):
             anchor = (xy[0], xy[1])
         self.canvas.delete("all")
         w, h = self._original.size
-        scaled = self._original.resize((w * self._zoom, h * self._zoom), Image.Resampling.NEAREST)
-        self._preview = ImageTk.PhotoImage(scaled)
         if center or anchor is None:
             self._view_centered = True
             self._canvas_size = (self.canvas.winfo_width(), self.canvas.winfo_height())
-            anchor = ((self._canvas_size[0] - scaled.width) / 2,
-                      (self._canvas_size[1] - scaled.height) / 2)
-        self._draw_checkerboard(*anchor, w, h)
-        self._image_item = self.canvas.create_image(*anchor, image=self._preview, anchor="nw", tags="artwork")
+            anchor = ((self._canvas_size[0] - w * self._zoom) / 2,
+                      (self._canvas_size[1] - h * self._zoom) / 2)
+        self._clipped_preview = w * h * self._zoom ** 2 > 4_000_000 or w * h > 32_768
+        self._draw_bitmap(self._original, anchor)
         self._draw_grid()
         self._draw_selection()
         self._draw_shape_preview()
+
+    def _visible_pixels(self, image, anchor):
+        if not self._clipped_preview and image.width * image.height * self._zoom ** 2 <= 4_000_000:
+            return 0, 0, image.width, image.height
+        x, y = anchor
+        zoom = self._zoom
+        return (max(0, math.floor(-x / zoom)), max(0, math.floor(-y / zoom)),
+                min(image.width, math.ceil((self.canvas.winfo_width() - x) / zoom)),
+                min(image.height, math.ceil((self.canvas.winfo_height() - y) / zoom)))
+
+    def _scale_visible(self, image, anchor, box):
+        x0, y0, x1, y1 = box
+        if x1 <= x0 or y1 <= y0:
+            return None, anchor
+        tile = image.crop(box).resize(((x1 - x0) * self._zoom, (y1 - y0) * self._zoom),
+                                      Image.Resampling.NEAREST)
+        return ImageTk.PhotoImage(tile), (anchor[0] + x0 * self._zoom, anchor[1] + y0 * self._zoom)
+
+    def _draw_bitmap(self, image, anchor):
+        self._visible_box = self._visible_pixels(image, anchor)
+        self._draw_checkerboard(*anchor, image.width, image.height)
+        self._preview, position = self._scale_visible(image, anchor, self._visible_box)
+        if self._clipped_preview:
+            # Keep a logical image anchor even when the visible bitmap is only a tile.
+            self._image_item = self.canvas.create_image(*anchor, tags="artwork")
+            if self._preview is not None:
+                self.canvas.create_image(*position, image=self._preview, anchor="nw", tags="artwork")
+        else:
+            self._image_item = self.canvas.create_image(*anchor, image=self._preview,
+                                                        anchor="nw", tags="artwork")
 
     def _change_zoom(self, delta: int, focal: tuple[int, int] | None = None) -> None:
         if self._original is None:
@@ -198,8 +232,9 @@ class PixelViewport(tk.Frame):
             return
         # Keep each screen tile at least eight pixels wide, avoiding visual noise at low zoom.
         source_step = max(1, math.ceil(8 / self._zoom))
-        for y in range(0, height, source_step):
-            for x in range(0, width, source_step):
+        left, top, right, bottom = self._visible_box
+        for y in range(top // source_step * source_step, bottom, source_step):
+            for x in range(left // source_step * source_step, right, source_step):
                 color = self.CHECKER_LIGHT if (x // source_step + y // source_step) % 2 else self.CHECKER_DARK
                 self.canvas.create_rectangle(x0 + x * self._zoom, y0 + y * self._zoom,
                                              x0 + min(x + source_step, width) * self._zoom,
@@ -220,6 +255,8 @@ class PixelViewport(tk.Frame):
         if dx or dy:
             self._view_centered = False
             self.canvas.move("artwork", dx, dy)
+            if self._clipped_preview:
+                self._redraw()
         self._drag_origin = (event.x, event.y)
 
     def _end_pan(self, event: tk.Event) -> None:
@@ -228,7 +265,9 @@ class PixelViewport(tk.Frame):
 
     def pixel_at(self, event):
         x0, y0 = self.canvas.coords(self._image_item)
-        return math.floor((event.x - x0) / self._zoom), math.floor((event.y - y0) / self._zoom)
+        ox, oy = self.editor.document.canvas_origin if self.editor is not None else self._rendered_origin
+        return (math.floor((event.x - x0) / self._zoom) + self._rendered_origin[0] - ox,
+                math.floor((event.y - y0) / self._zoom) + self._rendered_origin[1] - oy)
 
     def destroy(self):
         if self._refresh_id is not None:
@@ -252,9 +291,20 @@ class PixelViewport(tk.Frame):
     def _flush_refresh(self):
         self._refresh_id = None
         if self.editor is not None:
-            self._original = self.editor.document.to_image()
+            document = self.editor.document
+            origin = document.canvas_origin
+            anchor = None
+            if origin != self._rendered_origin or (self._original is not None and
+                    self._original.size != (document.width, document.height)):
+                self._view_centered = False
+                if self._image_item is not None:
+                    x, y = self.canvas.coords(self._image_item)
+                    anchor = (x + (origin[0] - self._rendered_origin[0]) * self._zoom,
+                              y + (origin[1] - self._rendered_origin[1]) * self._zoom)
+            self._rendered_origin = origin
+            self._original = document.to_image()
             self._has_transparency = self._original.getchannel("A").getextrema()[0] < 255
-            self._redraw()
+            self._redraw(anchor=anchor)
             self.on_change()
 
     def _draw_selection(self):
@@ -268,10 +318,12 @@ class PixelViewport(tk.Frame):
             colors = self.editor.selection_colors()
             image = Image.new('RGBA', (c - a, d - b))
             image.putdata([color for row in colors for color in row])
-            scaled = image.resize((image.width * self._zoom, image.height * self._zoom), Image.Resampling.NEAREST)
-            self._selection_preview = ImageTk.PhotoImage(scaled)
-            self.canvas.create_image(x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom,
-                                     image=self._selection_preview, anchor='nw', tags=('artwork', 'selection'))
+            anchor = (x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom)
+            self._selection_preview, position = self._scale_visible(
+                image, anchor, self._visible_pixels(image, anchor))
+            if self._selection_preview is not None:
+                self.canvas.create_image(*position, image=self._selection_preview, anchor='nw',
+                                         tags=('artwork', 'selection'))
         self.canvas.create_rectangle(x0 + (a + dx) * self._zoom, y0 + (b + dy) * self._zoom,
                                      x0 + (c + dx) * self._zoom, y0 + (d + dy) * self._zoom,
                                      outline="#ffffff", dash=(4, 4), width=2,
@@ -284,6 +336,9 @@ class PixelViewport(tk.Frame):
 
     def _shape_endpoint(self, point):
         doc = self.editor.document
+        if doc.canvas_mode == 'dynamic':
+            start = self._last_pixel
+            return tuple(max(s - 4095, min(p, s + 4095)) for p, s in zip(point, start))
         return max(0, min(point[0], doc.width - 1)), max(0, min(point[1], doc.height - 1))
 
     def _draw_shape_preview(self):
@@ -317,9 +372,10 @@ class PixelViewport(tk.Frame):
         point = self.pixel_at(event)
         x, y = point
         doc = self.editor.document
-        if not (0 <= x < doc.width and 0 <= y < doc.height):
+        inside = 0 <= x < doc.width and 0 <= y < doc.height
+        if not inside and (doc.canvas_mode != 'dynamic' or self.tool not in (*SHAPE_TOOLS, 'pencil')):
             return
-        if self.on_palette_pick(doc.palette[doc.pixels[y][x]]):
+        if inside and self.on_palette_pick(doc.palette[doc.pixels[y][x]]):
             self.refresh()
             return
         if self.tool == "select":
@@ -335,8 +391,12 @@ class PixelViewport(tk.Frame):
             self._last_pixel = point
         else:
             self.editor.finish_selection()
+            point = self.pixel_at(event)
+            x, y = point
+            doc = self.editor.document
             if self.tool == "eyedropper":
-                self.on_color(doc.palette[doc.pixels[y][x]])
+                if 0 <= x < doc.width and 0 <= y < doc.height:
+                    self.on_color(doc.palette[doc.pixels[y][x]])
             elif self.tool == "fill":
                 self.editor.begin()
                 self.editor.fill(x, y, self.color)
@@ -347,7 +407,7 @@ class PixelViewport(tk.Frame):
             else:
                 self.editor.begin()
                 self._gesture = self.tool
-                self._last_pixel = point
+                self._last_pixel = tuple(p + o for p, o in zip(point, doc.canvas_origin))
                 self.editor.stroke(point, point, TRANSPARENT if self.tool == "eraser" else self.color)
         self.refresh()
 
@@ -365,8 +425,10 @@ class PixelViewport(tk.Frame):
                 self._draw_shape_preview()
             return
         if self._gesture in ("pencil", "eraser"):
-            self.editor.stroke(self._last_pixel, point, TRANSPARENT if self._gesture == "eraser" else self.color)
-            self._last_pixel = point
+            origin = self.editor.document.canvas_origin
+            start = tuple(p - o for p, o in zip(self._last_pixel, origin))
+            self.editor.stroke(start, point, TRANSPARENT if self._gesture == "eraser" else self.color)
+            self._last_pixel = tuple(p + o for p, o in zip(point, origin))
         elif self._gesture == "select":
             self.editor.select(self._last_pixel, point)
         elif self._gesture == "move":

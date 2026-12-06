@@ -67,3 +67,66 @@ class NewProjectDialogTests(unittest.TestCase):
         dialog.dimensions[2].set('32')
         dialog.submit()
         create.assert_called_once_with('3D', 'fixed', (16, 16, 32))
+
+
+class PixelBoundsTests(unittest.TestCase):
+    def setUp(self):
+        from pixel_studio.editor import BLACK, TRANSPARENT, Editor
+        from pixel_studio.model import PixelDocument
+        self.black = BLACK
+        self.editor = Editor(PixelDocument(
+            2, 2, {'.': TRANSPARENT, 'x': BLACK}, ('x.', '..'), 'test', None,
+            {'canvas_bounds': project_bounds('2D', 'dynamic', (2, 2))}))
+
+    def test_growth_undo_redo_and_round_trip(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from pixel_studio.parser import load_document, save_document
+
+        editor = self.editor
+        editor.begin()
+        editor.stroke((-2, -1), (-1, -1), self.black)
+        editor.commit()
+        self.assertEqual(editor.document.canvas_origin, (-2, -1))
+        self.assertEqual(editor.document.pixels, ('xx..', '..x.', '....'))
+        editor.undo()
+        self.assertEqual(editor.document.canvas_origin, (0, 0))
+        editor.redo()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'project.json'
+            save_document(editor.document, path)
+            loaded = load_document(path)
+        self.assertEqual(loaded.canvas_mode, 'dynamic')
+        self.assertEqual(loaded.canvas_origin, (-2, -1))
+        self.assertEqual(loaded.pixels, editor.document.pixels)
+
+    def test_paste_move_and_shape_expand_on_all_sides(self):
+        editor = self.editor
+        editor.paste_selection(((self.black,),), (-1, 2))
+        self.assertEqual(editor.document.canvas_origin, (-1, 0))
+        editor.preview_move(4, -4)
+        editor.finish_selection()
+        self.assertEqual(editor.document.canvas_origin, (-1, -2))
+        self.assertEqual(editor.document.to_image().getpixel((4, 0)), self.black)
+        editor.draw_shape('line', (0, 3), (6, 3), self.black)
+        self.assertEqual(editor.document.width, 7)
+
+    def test_switch_to_fixed_and_clip_after_confirmed_resize(self):
+        editor = self.editor
+        bounds = editor.resize_bounds(1, 1, ('right', 'bottom'), 'fixed')
+        self.assertEqual(editor.cropped_pixel_count(bounds), 1)
+        editor.resize_canvas(1, 1, ('right', 'bottom'), mode='fixed')
+        doc = editor.document
+        editor.stroke((-3, -3), (-1, -1), self.black)
+        editor.paste_selection(((self.black,),), (1, 1))
+        self.assertEqual(editor.document, doc)
+        editor.undo()
+        self.assertEqual(editor.document.canvas_mode, 'dynamic')
+
+    def test_over_limit_move_keeps_source_pixels(self):
+        editor = self.editor
+        before = editor.document
+        editor.select((0, 0), (0, 0))
+        editor.preview_move(4096, 0)
+        editor.finish_selection()
+        self.assertEqual(editor.document, before)

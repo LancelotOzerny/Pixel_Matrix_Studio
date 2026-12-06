@@ -21,6 +21,8 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
+from ..bounds import world_cells
+
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
@@ -128,8 +130,8 @@ class ToolsMixin:
                 total = round(((e.x-x)*ux + (e.y-y)*uy) / pixels)
                 if total != applied:
                     delta = tuple(total-applied if i == axis else 0 for i in range(3))
-                    self.move_scene_selection(delta)
-                    self.object_drag = (axis, x, y, ux, uy, pixels, total)
+                    if self.move_scene_selection(delta):
+                        self.object_drag = (axis, x, y, ux, uy, pixels, total)
             return
         if self._panning:
             x,y=self.last
@@ -273,11 +275,16 @@ class ToolsMixin:
         if not result[1]:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
+        size, voxels, shift = result
+        offset = tuple(start + delta for start, delta in zip(self.world_offset, shift))
+        bounds = self.bounds_after_edit(world_cells(voxels, offset))
+        if bounds is None:
+            return
         if not self.stroke_active or not self._stroke_recorded:
             self.record_scene_history()
             self._stroke_recorded = self.stroke_active
-        self.size,self.voxels,shift=result
-        self.world_offset=tuple(self.world_offset[i]+shift[i] for i in range(3))
+        self.size, self.voxels, self.world_offset = size, voxels, offset
+        self.canvas_bounds = bounds
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
         self.limit_camera()
         self.selected_cell=None
