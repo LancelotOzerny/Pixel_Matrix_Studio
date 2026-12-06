@@ -340,6 +340,25 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.document.width, 2)
         self.assertEqual(self.app.document.height, 1)
 
+    def test_viewport_resize_preserves_camera_offset(self):
+        def offset():
+            x, y = self.view.canvas.coords(self.view._image_item)
+            return (x + self.app.document.width * self.view.zoom / 2 - self.view.canvas.winfo_width() / 2,
+                    y + self.app.document.height * self.view.zoom / 2 - self.view.canvas.winfo_height() / 2)
+
+        self.app.geometry('900x650')
+        self.app.update()
+        for value in offset():
+            self.assertAlmostEqual(value, 0)
+        self.view._start_pan(SimpleNamespace(x=100, y=100))
+        self.view._pan(SimpleNamespace(x=123, y=117))
+        self.view._end_pan(SimpleNamespace(x=123, y=117))
+        self.app.geometry('1000x700')
+        self.app.update()
+        for value, expected in zip(offset(), (23, 17)):
+            self.assertAlmostEqual(value, expected)
+        self.assertFalse(self.errors)
+
     def test_pan_any_tool_zoom_and_coordinate_mapping(self):
         doc = self.app.document
         for tool in self.app.tool_buttons:

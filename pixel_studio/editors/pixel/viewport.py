@@ -36,6 +36,8 @@ class PixelViewport(tk.Frame):
         self._zoom = 12
         self._image_item: int | None = None
         self._needs_center = False
+        self._view_centered = True
+        self._canvas_size = (1, 1)
         self._drag_origin: tuple[int, int] | None = None
         self._grid_width = 32
         self._grid_height = 32
@@ -126,11 +128,26 @@ class PixelViewport(tk.Frame):
         self.canvas.bind("<Button-5>", lambda event: self._change_zoom(-1, (event.x, event.y)))
 
     def _on_resize(self, event: tk.Event) -> None:
+        # Docking can produce several successive Configure events. Use the
+        # actual canvas size, and preserve the camera's offset from its center.
+        size = (self.canvas.winfo_width(), self.canvas.winfo_height())
+        previous = self._canvas_size
+        self._canvas_size = size
         if self._original is None:
-            self.canvas.coords("placeholder", event.width / 2, event.height / 2)
-        elif self._needs_center and event.width > 1 and event.height > 1:
+            self.canvas.coords("placeholder", size[0] / 2, size[1] / 2)
+        elif self._needs_center and min(size) > 1:
             self._needs_center = False
             self._redraw(center=True)
+        elif self._image_item is not None and min(size) > 1:
+            if self._view_centered:
+                target = ((size[0] - self._original.width * self._zoom) / 2,
+                          (size[1] - self._original.height * self._zoom) / 2)
+                x, y = self.canvas.coords(self._image_item)
+                self.canvas.move("artwork", target[0] - x, target[1] - y)
+                self.canvas.coords(self._image_item, *target)
+            elif min(previous) > 1 and size != previous:
+                self.canvas.move("artwork", (size[0] - previous[0]) / 2,
+                                 (size[1] - previous[1]) / 2)
 
     def _redraw(self, center: bool = False, anchor: tuple[float, float] | None = None) -> None:
         if self._original is None:
@@ -144,8 +161,10 @@ class PixelViewport(tk.Frame):
         scaled = self._original.resize((w * self._zoom, h * self._zoom), Image.Resampling.NEAREST)
         self._preview = ImageTk.PhotoImage(scaled)
         if center or anchor is None:
-            anchor = ((self.canvas.winfo_width() - scaled.width) / 2,
-                      (self.canvas.winfo_height() - scaled.height) / 2)
+            self._view_centered = True
+            self._canvas_size = (self.canvas.winfo_width(), self.canvas.winfo_height())
+            anchor = ((self._canvas_size[0] - scaled.width) / 2,
+                      (self._canvas_size[1] - scaled.height) / 2)
         self._draw_checkerboard(*anchor, w, h)
         self._image_item = self.canvas.create_image(*anchor, image=self._preview, anchor="nw", tags="artwork")
         self._draw_grid()
@@ -167,6 +186,7 @@ class PixelViewport(tk.Frame):
         x0, y0 = self.canvas.coords(self._image_item)
         image_x, image_y = (focal[0] - x0) / old_zoom, (focal[1] - y0) / old_zoom
         anchor = (focal[0] - image_x * self._zoom, focal[1] - image_y * self._zoom)
+        self._view_centered = False
         self._redraw(anchor=anchor)
 
     def _mouse_wheel(self, event: tk.Event) -> None:
@@ -196,7 +216,10 @@ class PixelViewport(tk.Frame):
     def _pan(self, event: tk.Event) -> None:
         if self._drag_origin is None or self._image_item is None:
             return
-        self.canvas.move("artwork", event.x - self._drag_origin[0], event.y - self._drag_origin[1])
+        dx, dy = event.x - self._drag_origin[0], event.y - self._drag_origin[1]
+        if dx or dy:
+            self._view_centered = False
+            self.canvas.move("artwork", dx, dy)
         self._drag_origin = (event.x, event.y)
 
     def _end_pan(self, event: tk.Event) -> None:
