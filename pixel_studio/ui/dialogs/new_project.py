@@ -4,6 +4,7 @@ from tkinter import ttk, messagebox
 
 from pixel_studio.localization import tr
 from pixel_studio.projects.bounds import project_bounds
+from pixel_studio.ui import theme
 
 
 class NewProjectDialog(tk.Toplevel):
@@ -12,69 +13,99 @@ class NewProjectDialog(tk.Toplevel):
         self.withdraw()
         self.title(tr('new_project.title'))
         self.transient(parent)
+        self.overrideredirect(True)
         self.resizable(False, False)
+        self.configure(background=theme.BORDER)
+        self.parent = parent
         self.create = create
         self.kind = tk.StringVar(master=self, value=kind)
         self.mode = tk.StringVar(master=self, value='fixed' if kind == '2D' else 'dynamic')
         self.dimensions = [tk.StringVar(master=self, value=value) for value in ('16', '16', '16')]
         form = ttk.Frame(self, padding=20)
-        form.pack(fill='both', expand=True)
-        ttk.Label(form, text=tr('new_project.title'), style='Section.TLabel').pack(anchor='w', pady=(0, 16))
+        form.pack(fill='both', expand=True, padx=1, pady=1)
+        heading = ttk.Frame(form)
+        heading.pack(fill='x', pady=(0, 16))
+        ttk.Label(heading, text=tr('new_project.title'), style='Section.TLabel').pack(side='left')
+        ttk.Button(heading, text='×', width=3, command=self.destroy).pack(side='right')
         ttk.Label(form, text=tr('new_project.kind')).pack(anchor='w')
         types = ttk.Frame(form)
-        types.pack(fill='x', pady=(4, 12))
+        types.pack(fill='x', pady=(4, 14))
+        self.kind_buttons = {}
         for value in ('2D', '3D'):
-            ttk.Radiobutton(types, text=value, value=value, variable=self.kind,
-                            command=self._sync_dimensions).pack(side='left', padx=(0, 20))
+            button = ttk.Button(types, text=value, command=lambda v=value: self.kind.set(v))
+            button.pack(side='left', fill='x', expand=True, padx=(0, 6 if value == '2D' else 0))
+            self.kind_buttons[value] = button
         ttk.Label(form, text=tr('new_project.canvas')).pack(anchor='w')
         modes = ttk.Frame(form)
-        modes.pack(fill='x', pady=(4, 12))
+        modes.pack(fill='x', pady=(4, 14))
+        self.mode_buttons = {}
         for value in ('fixed', 'dynamic'):
-            ttk.Radiobutton(modes, text=tr('new_project.' + value), value=value,
-                            variable=self.mode).pack(side='left', padx=(0, 16))
-        ttk.Label(form, text=tr('new_project.dimensions')).pack(anchor='w')
-        axes = ttk.Frame(form)
+            button = ttk.Button(modes, text=tr('new_project.' + value),
+                                command=lambda v=value: self.mode.set(v))
+            button.pack(side='left', fill='x', expand=True, padx=(0, 6 if value == 'fixed' else 0))
+            self.mode_buttons[value] = button
+        self.size_section = ttk.Frame(form)
+        ttk.Label(self.size_section, text=tr('new_project.dimensions')).pack(anchor='w')
+        axes = ttk.Frame(self.size_section)
         axes.pack(fill='x', pady=(4, 12))
         self.axis_fields = []
         self.inputs = []
         for axis, variable in zip('XYZ', self.dimensions):
             field = ttk.Frame(axes)
             ttk.Label(field, text=axis).pack(side='left', padx=(0, 4))
-            entry = ttk.Spinbox(field, from_=1, to=4096, width=7, textvariable=variable)
+            entry = ttk.Spinbox(field, from_=1, to=4096, width=7, textvariable=variable,
+                                style='Project.TSpinbox')
             entry.pack(side='left')
             self.axis_fields.append(field)
             self.inputs.append(entry)
-        ttk.Label(form, text=tr('new_project.note'), style='Muted.TLabel',
-                  wraplength=350).pack(anchor='w', pady=(0, 16))
-        buttons = ttk.Frame(form)
-        buttons.pack(fill='x')
+        self.buttons = ttk.Frame(form)
+        buttons = self.buttons
+        buttons.pack(fill='x', pady=(8, 0))
         ttk.Button(buttons, text=tr('new_document.cancel'), command=self.destroy).pack(side='right')
         ttk.Button(buttons, text=tr('new_document.create'), style='Accent.TButton',
                    command=self.submit).pack(side='right', padx=(0, 8))
+        self.kind.trace_add('write', self._sync_dimensions)
+        self.mode.trace_add('write', self._sync_dimensions)
         self._sync_dimensions()
         self.bind('<Return>', lambda event: self.submit())
         self.bind('<Escape>', lambda event: self.destroy())
-        self.update_idletasks()
-        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 2
-        self.geometry(f'+{max(0, x)}+{max(0, y)}')
+        self._center()
         self.deiconify()
         self.grab_set()
-        self.inputs[0].focus_set()
+        self.focus_set()
+        self.kind_buttons[kind].focus_set()
 
-    def _sync_dimensions(self):
+    def _center(self):
+        self.update_idletasks()
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        x = self.parent.winfo_rootx() + (self.parent.winfo_width() - width) // 2
+        y = self.parent.winfo_rooty() + (self.parent.winfo_height() - height) // 2
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+    def _sync_dimensions(self, *_):
+        for buttons, selected in ((self.kind_buttons, self.kind.get()),
+                                  (self.mode_buttons, self.mode.get())):
+            for value, button in buttons.items():
+                button.configure(style='Selected.ProjectChoice.TButton' if value == selected
+                                 else 'ProjectChoice.TButton')
+        if self.mode.get() == 'fixed':
+            self.size_section.pack(fill='x', before=self.buttons)
+        else:
+            self.size_section.pack_forget()
         count = 2 if self.kind.get() == '2D' else 3
         for field in self.axis_fields:
             field.pack_forget()
         for field, entry in zip(self.axis_fields[:count], self.inputs[:count]):
             field.pack(side='left', padx=(0, 12))
             entry.configure(to=4096 if count == 2 else 128)
+        self._center()
 
     def submit(self):
         kind, mode = self.kind.get(), self.mode.get()
         count = 2 if kind == '2D' else 3
         try:
-            size = tuple(int(value.get()) for value in self.dimensions[:count])
+            size = ((16,) * count if mode == 'dynamic' else
+                    tuple(int(value.get()) for value in self.dimensions[:count]))
             project_bounds(kind, mode, size)
         except ValueError:
             messagebox.showerror(tr('new_project.title'), tr('new_project.invalid'), parent=self)

@@ -16,3 +16,48 @@ class ProjectBoundsTests(unittest.TestCase):
                            ('3D', (1, 1)), ('2D', (True, 1))):
             with self.subTest(kind=kind, size=size), self.assertRaises(ValueError):
                 project_bounds(kind, 'fixed', size)
+
+
+class NewProjectDialogTests(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        from pixel_studio.ui.theme import apply_theme
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        apply_theme(self.root, 'dark')
+        self.root.geometry('800x600')
+        self.root.update()
+
+    def test_dynamic_hides_dimensions_and_ignores_hidden_values(self):
+        from unittest.mock import Mock
+        from pixel_studio.ui.dialogs.new_project import NewProjectDialog
+        create = Mock()
+        dialog = NewProjectDialog(self.root, create)
+        self.root.update()
+        self.assertTrue(dialog.overrideredirect())
+        self.assertTrue(dialog.size_section.winfo_ismapped())
+        dialog.mode_buttons['dynamic'].invoke()
+        self.root.update()
+        self.assertFalse(dialog.size_section.winfo_ismapped())
+        dialog.kind_buttons['3D'].invoke()
+        dialog.dimensions[0].set('invalid')
+        dialog.submit()
+        create.assert_called_once_with('3D', 'dynamic', (16, 16, 16))
+
+    def test_fixed_three_axes_and_validation(self):
+        from unittest.mock import Mock, patch
+        from pixel_studio.ui.dialogs.new_project import NewProjectDialog
+        create = Mock()
+        dialog = NewProjectDialog(self.root, create, '3D')
+        dialog.mode_buttons['fixed'].invoke()
+        self.root.update()
+        self.assertTrue(dialog.size_section.winfo_ismapped())
+        self.assertTrue(dialog.axis_fields[2].winfo_ismapped())
+        dialog.dimensions[2].set('129')
+        with patch('pixel_studio.ui.dialogs.new_project.messagebox.showerror') as error:
+            dialog.submit()
+        error.assert_called_once()
+        create.assert_not_called()
+        dialog.dimensions[2].set('32')
+        dialog.submit()
+        create.assert_called_once_with('3D', 'fixed', (16, 16, 32))
