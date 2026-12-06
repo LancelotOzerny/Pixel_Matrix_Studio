@@ -10,7 +10,6 @@ from pixel_studio.core.localization import tr
 from pixel_studio.ui import theme
 from pixel_studio.ui.panels.palette import Tooltip
 from pixel_studio.ui.panels.tools import load_tool_icon
-from .start_art import welcome_art
 
 
 class StartPage(ttk.Frame):
@@ -52,11 +51,8 @@ class StartPage(ttk.Frame):
             master.bind(event, self._wheel, add='+')
 
         self.hero = ttk.Frame(content)
-        # Center the greeting and artwork together in the available content area.
-        hero_body = ttk.Frame(self.hero)
-        hero_body.pack(anchor='center')
-        greeting = ttk.Frame(hero_body)
-        greeting.grid(row=0, column=0)
+        greeting = ttk.Frame(self.hero)
+        greeting.pack(fill='x')
         self.hero_title = ttk.Label(greeting, style='StartTitle.TLabel', justify='center', anchor='center')
         self.hero_title.pack(pady=(8, 4))
         self.subtitle = ttk.Label(greeting, style='Muted.TLabel', justify='center', anchor='center')
@@ -67,12 +63,6 @@ class StartPage(ttk.Frame):
         self.new_button.pack(side='left', padx=(0, 10))
         self.open_button = ttk.Button(actions, command=open_dialog, style='StartAction.TButton')
         self.open_button.pack(side='left')
-        artwork = welcome_art()
-        self.art_image = ImageTk.PhotoImage(artwork, master=self)
-        self.small_art_image = ImageTk.PhotoImage(
-            artwork.resize((238, 119), Image.Resampling.NEAREST), master=self)
-        self.art = ttk.Label(hero_body, image=self.art_image)
-        self.art.grid(row=0, column=1, padx=(24, 0))
         self.hero_separator = ttk.Separator(self.hero, style='Start.TSeparator')
         self.hero_separator.pack(fill='x', pady=25)
 
@@ -148,15 +138,7 @@ class StartPage(ttk.Frame):
     def _resize(self, event):
         width = event.width
         self.canvas.itemconfigure(self.content_id, width=width)
-        if width >= 730:
-            artwork = self.art_image if width >= 980 else self.small_art_image
-            self.art.configure(image=artwork)
-            self.art.grid()
-            art_width = artwork.width() + 24
-        else:
-            self.art.grid_remove()
-            art_width = 0
-        wrap = max(1, width - art_width - 44)
+        wrap = max(1, width - 44)
         self.hero_title.configure(wraplength=wrap)
         self.subtitle.configure(wraplength=wrap)
         self.filters.grid(row=int(width < 780), column=int(width >= 780),

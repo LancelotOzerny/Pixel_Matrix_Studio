@@ -31,9 +31,11 @@ class NewProjectDialog(tk.Toplevel):
         types = ttk.Frame(form)
         types.pack(fill='x', pady=(4, 14))
         self.kind_buttons = {}
-        for value in ('2D', '3D'):
-            button = ttk.Button(types, text=value, command=lambda v=value: self.kind.set(v))
-            button.pack(side='left', fill='x', expand=True, padx=(0, 6 if value == '2D' else 0))
+        for index, (value, label) in enumerate((('2D', 'PixelArt 2D'), ('3D', 'VoxelArt 3D'))):
+            types.columnconfigure(index, weight=1, uniform='project_kind')
+            button = ttk.Button(types, text=label, command=lambda v=value: self.kind.set(v),
+                                width=16)
+            button.grid(row=0, column=index, sticky='ew')
             self.kind_buttons[value] = button
         ttk.Label(form, text=tr('new_project.canvas')).pack(anchor='w')
         modes = ttk.Frame(form)
@@ -45,14 +47,19 @@ class NewProjectDialog(tk.Toplevel):
             button.pack(side='left', fill='x', expand=True, padx=(0, 6 if value == 'fixed' else 0))
             self.mode_buttons[value] = button
         self.size_section = ttk.Frame(form)
+        self.size_section.pack(fill='x')
         ttk.Label(self.size_section, text=tr('new_project.dimensions')).pack(anchor='w')
         axes = ttk.Frame(self.size_section)
         axes.pack(fill='x', pady=(4, 12))
         self.axis_fields = []
+        self.axis_labels = []
         self.inputs = []
         for axis, variable in zip('XYZ', self.dimensions):
             field = ttk.Frame(axes)
-            ttk.Label(field, text=axis).pack(side='left', padx=(0, 4))
+            field.pack(side='left', padx=(0, 12))
+            label = ttk.Label(field, text=axis)
+            label.pack(side='left', padx=(0, 4))
+            self.axis_labels.append(label)
             entry = ttk.Spinbox(field, from_=1, to=4096, width=7, textvariable=variable,
                                 style='Project.TSpinbox')
             entry.pack(side='left')
@@ -88,17 +95,13 @@ class NewProjectDialog(tk.Toplevel):
             for value, button in buttons.items():
                 button.configure(style='Selected.ProjectChoice.TButton' if value == selected
                                  else 'ProjectChoice.TButton')
-        if self.mode.get() == 'fixed':
-            self.size_section.pack(fill='x', before=self.buttons)
-        else:
-            self.size_section.pack_forget()
         count = 2 if self.kind.get() == '2D' else 3
-        for field in self.axis_fields:
-            field.pack_forget()
-        for field, entry in zip(self.axis_fields[:count], self.inputs[:count]):
-            field.pack(side='left', padx=(0, 12))
-            entry.configure(to=4096 if count == 2 else 128)
-        self._center()
+        fixed = self.mode.get() == 'fixed'
+        for index, (entry, label) in enumerate(zip(self.inputs, self.axis_labels)):
+            enabled = fixed and index < count
+            entry.configure(to=4096 if count == 2 else 128,
+                            state='normal' if enabled else 'disabled')
+            label.configure(style='TLabel' if enabled else 'Muted.TLabel')
 
     def submit(self):
         kind, mode = self.kind.get(), self.mode.get()

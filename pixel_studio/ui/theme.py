@@ -168,8 +168,14 @@ def apply_theme(root, name=None):
     style.configure('Project.TSpinbox', fieldbackground=RAISED, background=RAISED,
                     bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
                     arrowcolor=TEXT, insertcolor=TEXT, padding=6)
-    style.map('Project.TSpinbox', bordercolor=[('focus', ACCENT_HOVER)],
-              lightcolor=[('focus', ACCENT_HOVER)], darkcolor=[('focus', ACCENT_HOVER)])
+    style.map('Project.TSpinbox',
+              fieldbackground=[('disabled', PANEL)],
+              background=[('disabled', PANEL)],
+              foreground=[('disabled', MUTED)],
+              arrowcolor=[('disabled', MUTED)],
+              bordercolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)],
+              lightcolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)],
+              darkcolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)])
     style.configure('TLabelframe', background=BG, bordercolor=BORDER, relief='solid')
     style.configure('TLabelframe.Label', background=BG, foreground=ACCENT_HOVER,
                     font=('Segoe UI Semibold', 10))

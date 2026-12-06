@@ -28,7 +28,7 @@ class NewProjectDialogTests(unittest.TestCase):
         self.root.geometry('800x600')
         self.root.update()
 
-    def test_dynamic_hides_dimensions_and_ignores_hidden_values(self):
+    def test_dynamic_disables_dimensions_without_resizing(self):
         from unittest.mock import Mock
         from pixel_studio.ui.dialogs.new_project import NewProjectDialog
         create = Mock()
@@ -36,10 +36,15 @@ class NewProjectDialogTests(unittest.TestCase):
         self.root.update()
         self.assertTrue(dialog.overrideredirect())
         self.assertTrue(dialog.size_section.winfo_ismapped())
+        geometry = dialog.geometry()
+        self.assertTrue(dialog.inputs[2].instate(('disabled',)))
         dialog.mode_buttons['dynamic'].invoke()
         self.root.update()
-        self.assertFalse(dialog.size_section.winfo_ismapped())
+        self.assertTrue(dialog.size_section.winfo_ismapped())
+        self.assertTrue(all(entry.instate(('disabled',)) for entry in dialog.inputs))
         dialog.kind_buttons['3D'].invoke()
+        self.root.update()
+        self.assertEqual(dialog.geometry(), geometry)
         dialog.dimensions[0].set('invalid')
         dialog.submit()
         create.assert_called_once_with('3D', 'dynamic', (16, 16, 16))
@@ -53,6 +58,7 @@ class NewProjectDialogTests(unittest.TestCase):
         self.root.update()
         self.assertTrue(dialog.size_section.winfo_ismapped())
         self.assertTrue(dialog.axis_fields[2].winfo_ismapped())
+        self.assertTrue(all(not entry.instate(('disabled',)) for entry in dialog.inputs))
         dialog.dimensions[2].set('129')
         with patch('pixel_studio.ui.dialogs.new_project.messagebox.showerror') as error:
             dialog.submit()
