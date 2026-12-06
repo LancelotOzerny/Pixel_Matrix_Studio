@@ -340,6 +340,28 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(self.app.document.width, 2)
         self.assertEqual(self.app.document.height, 1)
 
+    def test_tools_are_real_dock_panes(self):
+        panel = self.app.tool_panel
+        for position in ('left', 'right', 'top', 'bottom'):
+            self.app.set_panel_position('tools', position)
+            self.app.update()
+            self.assertIn(str(panel), self.app.tool_panes.panes())
+            self.assertEqual(panel.winfo_manager(), 'panedwindow')
+            self.assertTrue(panel.winfo_ismapped())
+        self.app.set_panel_position('tools', 'floating')
+        self.app.update()
+        self.assertEqual(panel.winfo_toplevel(), panel)
+        self.app.set_panel_position('tools', 'free')
+        self.app.update()
+        self.assertEqual(panel.winfo_manager(), 'place')
+        self.app.set_panel_position('tools', 'right')
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel_panel = self.app.active_voxel.floating_tools
+        self.assertIn(str(voxel_panel), self.app.tool_panes.panes())
+        self.assertNotIn(str(panel), self.app.tool_panes.panes())
+        self.assertFalse(self.errors)
+
     def test_viewport_resize_preserves_camera_offset(self):
         def offset():
             x, y = self.view.canvas.coords(self.view._image_item)

@@ -12,7 +12,7 @@ OPPOSITE = {'left': 'right', 'right': 'left', 'top': 'bottom', 'bottom': 'top', 
 LABELS = {'left': 'Слева', 'right': 'Справа', 'top': 'Сверху',
           'bottom': 'Снизу', 'hidden': 'Скрыть', 'floating': 'Отдельное окно'}
 
-def dock_pair(panes, center, panel, position, size=220):
+def dock_pair(panes, center, panel, position, size=220, minimum=None):
     for child in panes.panes():
         panes.forget(child)
     # A managed frame must be returned to ordinary widget management first.
@@ -20,7 +20,7 @@ def dock_pair(panes, center, panel, position, size=220):
         panel.wm_forget() if hasattr(panel, 'wm_forget') else panel.tk.call('wm', 'forget', panel._w)
     horizontal = position in ('left', 'right', 'hidden', 'floating')
     panes.configure(orient='horizontal' if horizontal else 'vertical')
-    opts = {'minsize': 180 if horizontal else 100, 'stretch': 'never',
+    opts = {'minsize': minimum if minimum is not None else (180 if horizontal else 100), 'stretch': 'never',
             'width' if horizontal else 'height': size}
     if position in ('left', 'top'):
         panes.add(panel, **opts)
@@ -58,7 +58,9 @@ class DockingMixin:
 
     def _start_dock_drag(self, event, panel, container):
         self._clear_dock_preview()
-        if panel == 'sketch':
+        if panel == 'tools':
+            widget = self._shown_tool_panel
+        elif panel == 'sketch':
             widget = self._sketch_host()
         elif panel == 'history':
             widget = self.history_window
@@ -66,8 +68,11 @@ class DockingMixin:
             widget = self.palette_sidebar
         else:
             widget = self.active_voxel.hierarchy_panel
-        width = max(220, min(600, widget.winfo_width()))
-        height = max(180, min(700, widget.winfo_height()))
+        if panel == 'tools':
+            width, height = widget.preferred_size('free')
+        else:
+            width = max(220, min(600, widget.winfo_width()))
+            height = max(180, min(700, widget.winfo_height()))
         offset_x = max(12, min(width-12, event.x_root-widget.winfo_rootx()))
         self._dock_drag = (panel, container, event.x_root, event.y_root,
                            width, height, offset_x)
@@ -95,7 +100,9 @@ class DockingMixin:
         cw, ch = container.winfo_width(), container.winfo_height()
         layout = self._workspace_layout
         mode = '3D' if self.active_voxel else '2D'
-        if panel == 'sidebar':
+        if panel == 'tools':
+            dock_width, dock_height = self._shown_tool_panel.preferred_size(position)
+        elif panel == 'sidebar':
             dock_width, dock_height = layout['widths'][mode], layout['height']
         elif panel == 'sketch':
             dock_width, dock_height = layout['sketch_width'], layout['sketch_height']
@@ -140,7 +147,7 @@ class DockingMixin:
                 pass
             self._dock_preview = preview
             self._animate_dock_preview(preview, 0)
-        preview.configure(bg='#5599e8' if position != 'floating' else '#8492a8')
+        preview.configure(bg='#5599e8' if position not in ('floating', 'free') else '#8492a8')
         preview.geometry(self._geometry_string(rect))
         preview.deiconify()
         preview.geometry(self._geometry_string(rect))
@@ -222,6 +229,13 @@ class DockingMixin:
         return position, target, rects[position]
 
     def _resolve_dock_drop(self, drag, x, y):
+        if drag[0] == 'tools':
+            position = self._drop_position(self.tool_panes, x, y)
+            canvas = self._shown_tool_panel._target
+            if position == 'floating' and canvas is not None and self._inside(canvas, x, y):
+                position = self._shown_tool_panel.edge_at(x-canvas.winfo_rootx(), y-canvas.winfo_rooty(),
+                                                         canvas.winfo_width(), canvas.winfo_height(), margin=40)
+            return position, None, self._preview_geometry(drag, x, y, position)
         relative = self._relative_target(drag, x, y)
         if relative is not None:
             return relative
@@ -257,7 +271,14 @@ class DockingMixin:
                 self._select_panel_tab('history')
             return
         position, target, rect = self._resolve_dock_drop(drag, event.x_root, event.y_root)
-        if target == 'hierarchy':
+        if panel == 'tools':
+            if position == 'free':
+                canvas = self._shown_tool_panel._target
+                mode = '3D' if self.active_voxel else '2D'
+                self._workspace_layout['tool_xy'][mode] = [max(0, rect[0]-canvas.winfo_rootx()),
+                                                             max(0, rect[1]-canvas.winfo_rooty())]
+            self.set_panel_position('tools', position, geometry=self._geometry_string(rect) if position == 'floating' else None)
+        elif target == 'hierarchy':
             self._join_sidebar_to_hierarchy(position)
         elif target == 'history':
             self._join_sidebar_to_history(position)
@@ -312,7 +333,7 @@ class DockingMixin:
         geometry = self._workspace_layout['geometry'].get(key) or self._geometry_string((self.winfo_rootx()+80, self.winfo_rooty()+80, 320, 440))
         widget.tk.call('wm', 'positionfrom', widget._w, 'user')
         widget.tk.call('wm', 'geometry', widget._w, geometry)
-        command = widget.register(lambda: self.set_panel_position(key, 'hidden' if key == 'history' else 'right'))
+        command = widget.register(lambda: self.set_panel_position(key, 'hidden' if key in ('history', 'tools') else 'right'))
         previous = getattr(widget, '_dock_close_command', None)
         widget.tk.call('wm', 'protocol', widget._w, 'WM_DELETE_WINDOW', command)
         if previous:
@@ -321,19 +342,22 @@ class DockingMixin:
 
     def _capture_floating_geometry(self):
         pairs = [('sidebar', self.palette_sidebar), ('sketch', self.sketch_external)]
+        if self._shown_tool_panel is not None and self._shown_tool_panel.winfo_exists():
+            pairs.append(('tools', self._shown_tool_panel))
         if self.history_window is not None and self.history_window.winfo_exists():
             pairs.append(('history', self.history_window))
         voxel = self.active_voxel
         if voxel is not None:
             pairs.append(('hierarchy', voxel.hierarchy_panel))
         for key, widget in pairs:
-            position = self._workspace_layout['sketch_position' if key == 'sketch' else key]
+            position = self._workspace_layout[{'sketch': 'sketch_position', 'tools': 'tool_anchor'}.get(key, key)]
             if position == 'floating' and widget.winfo_toplevel() == widget:
                 if widget.winfo_ismapped() and widget.winfo_width() > 1 and widget.winfo_height() > 1:
                     self._workspace_layout['geometry'][key] = self._geometry_string((
                         widget.winfo_x(), widget.winfo_y(), widget.winfo_width(), widget.winfo_height()))
 
     def _apply_workspace(self):
+        self._tool_dock_signature = None
         layout = self._workspace_layout
         self._palette_widths = dict(layout['widths'])
         position = layout['sidebar']
@@ -638,21 +662,46 @@ class DockingMixin:
         if voxel is not None and voxel.hierarchy_panel.winfo_toplevel() != voxel.hierarchy_panel:
             self._apply_hierarchy(voxel)
 
-    def _configure_tool_placement(self, panel, mode):
-        layout = self._workspace_layout
-        panel.on_position_changed = lambda anchor, xy: self._remember_tool_placement(mode, anchor, xy)
-        panel.set_placement(layout['tool_anchor'], layout['tool_xy'][mode])
-        panel.set_visible(layout['tools'])
-
-    def _remember_tool_placement(self, mode, anchor, xy):
-        self._workspace_layout['tool_anchor'] = anchor
-        self._workspace_layout['tool_xy'][mode] = list(xy)
-        self._persist_workspace()
-
     def _apply_tools(self):
-        self._configure_tool_placement(self.tool_panel, '2D')
-        for voxel in self.voxel_tabs.values():
-            self._configure_tool_placement(voxel.floating_tools, '3D')
+        layout = self._workspace_layout
+        voxel = self.active_voxel
+        panel = voxel.floating_tools if voxel is not None else self.tool_panel
+        canvas = voxel.canvas if voxel is not None else self.viewport.canvas
+        mode = '3D' if voxel is not None else '2D'
+        anchor = layout['tool_anchor']
+        visible = layout['tools']
+        signature = (str(panel), anchor, visible)
+        if signature == self._tool_dock_signature:
+            panel.attach(canvas)
+            return
+        old = self._shown_tool_panel
+        self._tool_dock_signature = signature
+        if old is not None and old.winfo_exists():
+            old.set_visible(False)
+            if str(old) in self.tool_panes.panes():
+                self.tool_panes.forget(old)
+            if old.winfo_toplevel() == old:
+                old.tk.call('wm', 'forget', old._w)
+            if old is not panel:
+                old.detach()
+        self._shown_tool_panel = panel
+        panel.set_visible(False)
+        panel.attach(canvas)
+        panel.set_placement(anchor, layout['tool_xy'][mode])
+        panel.drag_handlers = (
+            lambda event: self._start_dock_drag(event, 'tools', self.tool_panes),
+            self._move_dock_drag, self._finish_dock_drag)
+        panel.surface.bind('<Button-3>', lambda event: self._dock_context(event, 'tools'))
+        position = anchor if visible and anchor != 'free' else 'hidden'
+        width, height = panel.preferred_size(anchor)
+        size = width if anchor in ('left', 'right') else height
+        dock_pair(self.tool_panes, self.history_panes, panel, position, size, minimum=min(size, 48))
+        panel.set_visible(visible)
+        if visible and anchor == 'floating':
+            if 'tools' not in layout['geometry']:
+                layout['geometry']['tools'] = self._geometry_string((self.winfo_rootx()+80,
+                    self.winfo_rooty()+80, width, height))
+            self._float_panel(panel, 'tools', 'Инструменты')
 
     def _persist_workspace(self):
         self._capture_floating_geometry()
@@ -663,6 +712,19 @@ class DockingMixin:
             messagebox.showerror('Рабочее пространство', str(exc), parent=self)
 
     def set_panel_position(self, panel, position, *, geometry=None):
+        if panel == 'tools':
+            if position not in ('free', *POSITIONS):
+                raise ValueError('Unknown tool position')
+            self._capture_floating_geometry()
+            self._workspace_layout['tools'] = position != 'hidden'
+            if position != 'hidden':
+                self._workspace_layout['tool_anchor'] = position
+            if geometry is not None:
+                self._workspace_layout['geometry']['tools'] = geometry
+            self._tool_dock_signature = None
+            self._apply_tools()
+            self._persist_workspace()
+            return
         if panel == 'sketch':
             self.set_sketch_position('editor', position, geometry=geometry)
             return

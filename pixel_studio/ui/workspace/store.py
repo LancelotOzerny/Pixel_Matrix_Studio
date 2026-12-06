@@ -60,7 +60,7 @@ def normalize(raw):
         result['history_target'] = raw['history_target']
     if raw.get('history_relative') in ('left', 'right', 'top', 'bottom', 'tab'):
         result['history_relative'] = raw['history_relative']
-    if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom'):
+    if raw.get('tool_anchor') in ('free', 'left', 'right', 'top', 'bottom', 'floating'):
         result['tool_anchor'] = raw['tool_anchor']
     if isinstance(raw.get('tool_xy'), dict):
         for mode in ('2D', '3D'):
@@ -70,7 +70,7 @@ def normalize(raw):
     geometry = raw.get('geometry')
     if isinstance(geometry, dict):
         import re
-        for key in ('sidebar', 'hierarchy', 'sketch', 'history'):
+        for key in ('sidebar', 'hierarchy', 'sketch', 'history', 'tools'):
             value = geometry.get(key)
             if isinstance(value, str) and re.fullmatch(r'\d{1,5}x\d{1,5}(?:\+-?|- )\d{1,6}(?:\+-?|- )\d{1,6}'.replace(' ', ''), value):
                 result['geometry'][key] = value

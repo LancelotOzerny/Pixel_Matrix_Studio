@@ -54,6 +54,7 @@ class ToolsMixin:
         else:
             self.move_button.pack(pady=1)
             self.move_button.set_active(True)
+        self.floating_tools.reflow()
 
     def dispatch_key(self,e):
         if not accepts_editor_shortcuts(e):

@@ -122,7 +122,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         viewport = ttk.Frame(self.scene_panes, style='Card.TFrame', padding=1)
         self.viewport_frame = viewport
         self.scene_panes.add(viewport, minsize=160, stretch='always')
-        self.floating_tools=FloatingToolPanel(viewport)
+        self.floating_tools=FloatingToolPanel(parent.tool_panes)
         tools=self.floating_tools.content
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[3]))/'assets'/'icons'
         for label,value,icon,action in [
@@ -191,7 +191,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             parent._bind_dock_handle(self.hierarchy_drag_handle, 'hierarchy', self.scene_panes)
             self.scene_panes.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: parent._remember_hierarchy_size(self)) if self.scene_panes.identify(e.x, e.y) else None, add='+')
             parent._apply_hierarchy(self)
-            parent._configure_tool_placement(self.floating_tools, '3D')
+            self.floating_tools.set_visible(False)
         for widget in (self.canvas, self.hierarchy_tree):
             widget.bind('<Tab>', lambda event: self.toggle_scene_mode())
 
@@ -222,6 +222,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         ttk.Button(view, text='⛶  Сбросить вид', command=self.reset_view).pack(fill='x', pady=(6, 0))
 
     def destroy(self):
+        if hasattr(self, 'floating_tools') and self.floating_tools.winfo_exists():
+            self.floating_tools.destroy()
         self.cancel_camera_focus()
         if self._pending_draw is not None:
             self.after_cancel(self._pending_draw)

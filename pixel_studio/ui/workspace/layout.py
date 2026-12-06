@@ -35,9 +35,14 @@ class WorkspaceMixin:
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
-        self.history_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+        self.tool_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
+                                         sashwidth=7, sashrelief='flat', opaqueresize=True)
+        self.tool_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.history_panes = tk.PanedWindow(self.tool_panes, orient='horizontal', bg=BG, bd=0,
                                             sashwidth=9, sashrelief='flat', opaqueresize=True)
-        self.history_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
+        self.tool_panes.add(self.history_panes, minsize=160, stretch='always')
+        self._shown_tool_panel = None
+        self._tool_dock_signature = None
         self.reference_panes = tk.PanedWindow(self.history_panes, orient='horizontal', bg=BG, bd=0,
                                               sashwidth=9, sashrelief='flat', opaqueresize=True)
         self.history_panes.add(self.reference_panes, minsize=160, stretch='always')
@@ -111,7 +116,7 @@ class WorkspaceMixin:
         self.empty_viewport = PixelViewport(self.workspace, self.settings.background_color)
         self.empty_viewport.set_checkerboard(self.settings.checkerboard_background)
         self.empty_viewport.pack(fill='both', expand=True)
-        self.tool_panel = FloatingToolPanel(self.workspace)
+        self.tool_panel = FloatingToolPanel(self.tool_panes)
         tools = self.tool_panel.content
         self.tool_buttons = {}
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
@@ -253,7 +258,7 @@ class WorkspaceMixin:
             panel.on_color_dialog=voxel.choose_edit_color
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
-            self._configure_tool_placement(voxel.floating_tools, '3D')
+            self._apply_tools()
             voxel.canvas.focus_set()
             return
         panel.include_transparent=True
@@ -264,7 +269,7 @@ class WorkspaceMixin:
         panel.on_eyedropper=self.activate_eyedropper
         panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
-        self._configure_tool_placement(self.tool_panel, '2D')
+        self._apply_tools()
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:
