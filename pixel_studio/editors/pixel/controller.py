@@ -34,7 +34,7 @@ class PixelControllerMixin:
             messagebox.showinfo(tr('dialogs.no_image'), tr('messages.no_image'), parent=self)
             return
         dialog = tk.Toplevel(self)
-        dialog.title(tr('image.resize'))
+        dialog.title(tr('canvas_bounds.title'))
         dialog.configure(bg=BG)
         dialog.resizable(False, False)
         dialog.transient(self)
@@ -52,6 +52,14 @@ class PixelControllerMixin:
         width_input.grid(row=1, column=1, sticky='ew', pady=4)
         ttk.Label(form, text=tr('image.height')).grid(row=2, column=0, sticky='w', padx=(0, 10), pady=4)
         ttk.Spinbox(form, from_=1, to=4096, width=9, textvariable=height).grid(row=2, column=1, sticky='ew', pady=4)
+
+        mode = tk.StringVar(value=document.canvas_mode)
+        ttk.Label(form, text=tr('new_project.canvas')).grid(row=3, column=0, sticky='w', pady=4)
+        modes = ttk.Frame(form)
+        modes.grid(row=3, column=1, columnspan=2, sticky='w', pady=4)
+        for value in ('fixed', 'dynamic'):
+            ttk.Radiobutton(modes, text=tr('new_project.' + value), value=value, variable=mode,
+                            style='Tool.TRadiobutton').pack(side='left', padx=(0, 6))
 
         anchor_frame = ttk.Frame(form)
         anchor_frame.grid(row=0, column=2, rowspan=3, padx=(28, 0), sticky='nsew')
@@ -73,18 +81,22 @@ class PixelControllerMixin:
         def submit():
             try:
                 new_width, new_height = int(width.get()), int(height.get())
-                if not (1 <= new_width <= 4096 and 1 <= new_height <= 4096 and
-                        new_width * new_height <= 2_000_000):
-                    raise ValueError
                 horizontal, vertical = anchor.get().split(':')
-                self.resize_document(new_width, new_height, (horizontal, vertical))
+                target = (horizontal, vertical)
+                editor = self.viewport.editor
+                bounds = editor.resize_bounds(new_width, new_height, target, mode.get())
+                count = editor.cropped_pixel_count(bounds)
+                if count and not messagebox.askyesno(
+                        tr('canvas_bounds.title'), tr('canvas_bounds.crop_pixels', count=count), parent=dialog):
+                    return
+                self.resize_document(new_width, new_height, target, mode=mode.get())
             except ValueError:
-                messagebox.showerror(tr('image.resize'), tr('messages.resize_image_invalid'), parent=dialog)
+                messagebox.showerror(tr('canvas_bounds.title'), tr('messages.resize_image_invalid'), parent=dialog)
                 return
             dialog.destroy()
 
         buttons = ttk.Frame(form)
-        buttons.grid(row=3, column=0, columnspan=3, sticky='e', pady=(16, 0))
+        buttons.grid(row=4, column=0, columnspan=3, sticky='e', pady=(16, 0))
         ttk.Button(buttons, text=tr('image.cancel'), command=dialog.destroy).pack(side='right')
         ttk.Button(buttons, text=tr('image.apply'), style='Accent.TButton', command=submit).pack(
             side='right', padx=(0, 8))
@@ -92,11 +104,11 @@ class PixelControllerMixin:
         dialog.bind('<Escape>', lambda event: dialog.destroy())
         width_input.focus_set()
 
-    def resize_document(self, width: int, height: int, anchor=('center', 'center')) -> None:
+    def resize_document(self, width: int, height: int, anchor=('center', 'center'), *, mode=None) -> None:
         viewport = self.viewport
         if viewport.editor is None:
             return
-        viewport.editor.resize_canvas(width, height, anchor)
+        viewport.editor.resize_canvas(width, height, anchor, mode=mode)
         viewport.refresh()
 
     def duplicate_document(self) -> None:

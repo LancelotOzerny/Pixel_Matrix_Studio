@@ -22,12 +22,32 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
+from .bounds import scene_cells
+from pixel_studio.core.localization import tr
+from pixel_studio.ui.dialogs.new_project import NewProjectDialog
+from pixel_studio.projects.bounds import canvas_bounds, enclosing_canvas
+
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
 class VoxelProjectMixin:
+    def show_bounds_dialog(self):
+        def apply(kind, mode, size, dialog):
+            current = self.canvas_bounds
+            if mode == current['mode'] and list(size) == current['size']:
+                return True
+            bounds = canvas_bounds(kind, mode, size, current['origin'])
+            count = self.cropped_voxel_count(bounds)
+            if count and not messagebox.askyesno(
+                    tr('canvas_bounds.title'), tr('canvas_bounds.crop_voxels', count=count), parent=dialog):
+                return False
+            self.resize_canvas(bounds)
+            return True
+
+        NewProjectDialog(self.winfo_toplevel(), apply, '3D', bounds=self.canvas_bounds)
+
     def confirm(self):
         if not self.dirty and not self.parent.sketch_is_dirty(str(self)):
             return True
@@ -82,6 +102,27 @@ class VoxelProjectMixin:
         if 'scene_objects' not in data and self.voxels:
             objects = [dict(name='Модель', group=0, size=self.size,
                             voxels=self.voxels, offset=(0, 0, 0), undo=[], redo=[])]
+        raw_bounds = data.get('canvas_bounds', {'mode': 'dynamic', 'size': [16] * 3})
+        if not isinstance(raw_bounds, dict):
+            raise ValueError('Некорректные границы холста')
+        mode = raw_bounds.get('mode')
+        size = raw_bounds.get('size')
+        origin = raw_bounds.get('origin', [0, 0, 0])
+        if not isinstance(size, list) or not isinstance(origin, list):
+            raise ValueError('Некорректные границы холста')
+        bounds = canvas_bounds('3D', mode, size, origin)
+        extent = enclosing_canvas(bounds, scene_cells(objects))
+        if mode == 'fixed' and extent != bounds:
+            if 'origin' in raw_bounds:
+                raise ValueError('Воксели выходят за границы фиксированного холста')
+            # P03 saved the setting before enforcing it. Keep all existing geometry.
+            try:
+                bounds = canvas_bounds('3D', mode, extent['size'], extent['origin'])
+            except ValueError:
+                bounds = {**extent, 'mode': 'dynamic'}
+        elif mode == 'dynamic':
+            bounds = extent
+        self.canvas_bounds = bounds
         self.scene_objects = objects
         self.active_object = 0 if objects else None
         obj = objects[0] if objects else dict(size=(1, 1, 1), voxels=VoxelMap(),
@@ -111,6 +152,7 @@ class VoxelProjectMixin:
             self.store_scene_object()
             data = {**getattr(self, '_project_metadata', {}), **model_data(self.size, self.voxels)}
             data = versioned(data, '3D')
+            data['canvas_bounds'] = self.canvas_bounds
             data['group_names'] = self.group_names.copy()
             data['group_parents'] = self.group_parents.copy()
             data['group_visibility'] = self.group_visibility.copy()

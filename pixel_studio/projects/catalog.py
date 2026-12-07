@@ -94,8 +94,14 @@ class ProjectCatalog:
     def toggle_favorite(self, entry):
         key = self._key(entry.path)
         current = self.entries[key]
-        self.entries[key] = replace(current, favorite=not current.favorite)
-        self.save()
+        updated = replace(current, favorite=not current.favorite)
+        self.entries[key] = updated
+        try:
+            self.save()
+        except OSError:
+            self.entries[key] = current
+            raise
+        return updated
 
     def projects(self, section, query=''):
         query = query.strip().casefold()

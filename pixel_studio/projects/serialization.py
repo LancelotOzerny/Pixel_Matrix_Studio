@@ -8,6 +8,9 @@ from pixel_studio.editors.pixel.model import PixelDocument
 from pixel_studio.core.project_format import project_type, versioned
 
 
+from .bounds import canvas_bounds
+
+
 class PixelFormatError(ValueError):
     pass
 
@@ -51,6 +54,16 @@ def load_document(path: str | Path) -> PixelDocument:
         raise PixelFormatError(tr("parser.dimensions"))
     if width * height > 2_000_000:
         raise PixelFormatError(tr("parser.too_large"))
+
+    bounds = data.get('canvas_bounds')
+    if bounds is not None:
+        try:
+            if not isinstance(bounds, dict):
+                raise ValueError('Invalid canvas bounds')
+            data['canvas_bounds'] = canvas_bounds(
+                '2D', bounds.get('mode'), (width, height), bounds.get('origin', (0, 0)))
+        except (TypeError, ValueError) as exc:
+            raise PixelFormatError(str(exc)) from exc
 
     raw_palette = data.get("palette")
     if not isinstance(raw_palette, dict) or not raw_palette:

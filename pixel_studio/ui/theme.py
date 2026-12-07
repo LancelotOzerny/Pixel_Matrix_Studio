@@ -160,6 +160,22 @@ def apply_theme(root, name=None):
                     bordercolor=BORDER, padding=5)
     style.configure('TSpinbox', fieldbackground=RAISED, foreground=TEXT, arrowsize=12,
                     bordercolor=BORDER, padding=4)
+    style.configure('ProjectChoice.TButton', padding=(12, 9), lightcolor=BORDER,
+                    darkcolor=BORDER, anchor='center')
+    style.configure('Selected.ProjectChoice.TButton', background=ACCENT, foreground='#ffffff',
+                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.map('Selected.ProjectChoice.TButton', background=[('pressed', ACCENT), ('active', ACCENT)])
+    style.configure('Project.TSpinbox', fieldbackground=RAISED, background=RAISED,
+                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
+                    arrowcolor=TEXT, insertcolor=TEXT, padding=6)
+    style.map('Project.TSpinbox',
+              fieldbackground=[('disabled', PANEL)],
+              background=[('disabled', PANEL)],
+              foreground=[('disabled', MUTED)],
+              arrowcolor=[('disabled', MUTED)],
+              bordercolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)],
+              lightcolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)],
+              darkcolor=[('disabled', BORDER), ('focus', ACCENT_HOVER)])
     style.configure('TLabelframe', background=BG, bordercolor=BORDER, relief='solid')
     style.configure('TLabelframe.Label', background=BG, foreground=ACCENT_HOVER,
                     font=('Segoe UI Semibold', 10))

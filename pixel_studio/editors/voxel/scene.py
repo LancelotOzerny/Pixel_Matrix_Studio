@@ -21,6 +21,8 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
+from .bounds import scene_cells, world_cells
+
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
@@ -76,19 +78,24 @@ class SceneMixin:
         self.redraw_hierarchy()
 
     def create_scene_object(self, group):
+        self.store_scene_object()
+        x = max((obj['offset'][0] + obj['size'][0]
+                 for obj in self.scene_objects), default=-1) + 1
+        position = self.new_object_position((x, 0, 0))
+        if position is None:
+            return
+        bounds = self.bounds_after_edit((position,))
         self.record_scene_history()
         if group is None:
             group = self.add_scene_group('Окружение')
         self.expanded_groups.add(group)
-        self.store_scene_object()
-        x = max((obj['offset'][0] + obj['size'][0]
-                 for obj in self.scene_objects), default=-1) + 1
+        self.canvas_bounds = bounds
         voxels = VoxelMap()
         voxels[0, 0, 0] = self.edit_color
         self.group_visibility[group] = True
         self.scene_objects.append(dict(name=f'Объект {len(self.scene_objects) + 1}',
                                        group=group, size=(1, 1, 1), voxels=voxels,
-                                       offset=(x, 0, 0), undo=[], redo=[]))
+                                       offset=position, undo=[], redo=[]))
         self.activate_scene_object(len(self.scene_objects) - 1)
         self.dirty = True
         self.parent.voxel_title(self)
@@ -154,9 +161,12 @@ class SceneMixin:
             self.insert_scene_node(snapshot)
 
     def insert_scene_node(self, snapshot):
-        self.record_scene_history()
-        self.store_scene_object()
         objects = deepcopy(snapshot['objects'])
+        bounds = self.bounds_after_edit(scene_cells(objects))
+        if bounds is None:
+            return
+        self.record_scene_history()
+        self.canvas_bounds = bounds
         if snapshot['kind'] == 'group':
             selection = self.hierarchy_selection()
             parent = selection[1] if selection and selection[0] == 'group' else None
@@ -281,8 +291,11 @@ class SceneMixin:
             self.scene_structure_changed()
 
     def scene_selection_bounds(self):
+        return self.scene_extent(self.selected_scene_indices())
+
+    def scene_extent(self, indices=None):
         self.store_scene_object()
-        objects = [self.scene_objects[i] for i in self.selected_scene_indices()]
+        objects = self.scene_objects if indices is None else [self.scene_objects[i] for i in indices]
         if not objects:
             return None
         low = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))
@@ -297,30 +310,37 @@ class SceneMixin:
         return [] if self.active_object is None else [self.active_object]
 
     def move_scene_selection(self, delta):
-        self.cancel_camera_focus()
         self.store_scene_object()
         indices = self.selected_scene_indices()
         if not indices:
             return
         if not any(delta):
             return
+        offsets = {index: tuple(start + step for start, step in
+                                zip(self.scene_objects[index]['offset'], delta)) for index in indices}
+        bounds = self.bounds_after_edit(cell for index, offset in offsets.items()
+                                       for cell in world_cells(self.scene_objects[index]['voxels'], offset))
+        if bounds is None:
+            return
+        self.cancel_camera_focus()
         if self.object_drag is None or not self._drag_history_recorded:
             self.record_scene_history()
             self._drag_history_recorded = self.object_drag is not None
-        for index in indices:
-            obj = self.scene_objects[index]
-            obj['offset'] = tuple(obj['offset'][i] + delta[i] for i in range(3))
+        self.canvas_bounds = bounds
+        for index, offset in offsets.items():
+            self.scene_objects[index]['offset'] = offset
         if self.active_object in indices:
             self.world_offset = self.scene_objects[self.active_object]['offset']
             self.target = tuple(self.target[i] - delta[i] for i in range(3))
         self.scene_structure_changed()
+        return True
 
     def rotate_scene_selection(self):
         self.store_scene_object()
         indices = self.selected_scene_indices()
         if not indices:
             return
-        self.record_scene_history()
+        rotated_objects = {}
         origin = self.scene_objects[indices[0]]['offset']
         for index in indices:
             obj = self.scene_objects[index]
@@ -332,9 +352,16 @@ class SceneMixin:
                 if (x, y, z) in obj['voxels'].heights:
                     rotated.heights[cell] = obj['voxels'].heights[x, y, z]
             x, y, z = obj['offset']
-            obj.update(size=(d, w, h), voxels=rotated,
-                       offset=(origin[0] - (y - origin[1]) - d + 1,
-                               origin[1] + x - origin[0], z), undo=[], redo=[])
+            rotated_objects[index] = dict(obj, size=(d, w, h), voxels=rotated,
+                                          offset=(origin[0] - (y - origin[1]) - d + 1,
+                                                  origin[1] + x - origin[0], z), undo=[], redo=[])
+        bounds = self.bounds_after_edit(scene_cells(rotated_objects.values()))
+        if bounds is None:
+            return
+        self.record_scene_history()
+        self.canvas_bounds = bounds
+        for index, obj in rotated_objects.items():
+            self.scene_objects[index] = obj
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
             old_offset = self.world_offset

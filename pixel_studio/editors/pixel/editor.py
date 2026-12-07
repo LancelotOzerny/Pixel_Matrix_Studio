@@ -2,6 +2,8 @@
 from dataclasses import replace
 from pixel_studio.core.history import DEFAULT_LIMIT, record, step
 
+from pixel_studio.projects.bounds import canvas_bounds, contains, enclosing_canvas
+
 from PIL import Image, ImageDraw
 
 TRANSPARENT = (0, 0, 0, 0)
@@ -92,19 +94,32 @@ class Editor:
         raise ValueError("Palette exhausted")
 
     def _apply(self, points, color):
+        if color[3] and self.document.canvas_mode == 'dynamic':
+            points = list(points)
+            shift = self._grow_to_include(points)
+            if shift is None:
+                return
+            if shift != (0, 0):
+                points = [(x + shift[0], y + shift[1]) for x, y in points]
         doc = self.document
-        coordinates = [(x, y) for x, y in points if 0 <= x < doc.width and 0 <= y < doc.height]
-        if not any(doc.palette[doc.pixels[y][x]] != color for x, y in coordinates):
-            return
-        rows = [list(row) for row in doc.pixels]
-        palette = dict(doc.palette)
+        changed_rows = {}
+        palette = doc.palette
         symbol = None
-        for x, y in coordinates:
-            if palette[rows[y][x]] != color:
+        for x, y in points:
+            if 0 <= x < doc.width and 0 <= y < doc.height and doc.palette[doc.pixels[y][x]] != color:
                 if symbol is None:
+                    palette = dict(doc.palette)
                     symbol = self._symbol(palette, color)
-                rows[y][x] = symbol
-        self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
+                if y not in changed_rows:
+                    changed_rows[y] = list(doc.pixels[y])
+                changed_rows[y][x] = symbol
+        if not changed_rows:
+            return
+
+        rows = list(doc.pixels)
+        for y, row in changed_rows.items():
+            rows[y] = ''.join(row)
+        self.document = replace(doc, palette=palette, pixels=tuple(rows))
 
     def stroke(self, start, end, color):
         self._apply(line_points(start, end), color)
@@ -194,6 +209,27 @@ class Editor:
         return tuple(tuple(self.document.palette[self.document.pixels[y][x]] for x in range(x0, x1))
                      for y in range(y0, y1))
 
+    def _grow_to_include(self, points):
+        doc = self.document
+        x0, y0 = doc.canvas_origin
+        current = canvas_bounds('2D', doc.canvas_mode, (doc.width, doc.height), (x0, y0))
+        expanded = enclosing_canvas(current, ((x + x0, y + y0) for x, y in points))
+        if expanded == current:
+            return 0, 0
+        try:
+            canvas_bounds('2D', doc.canvas_mode, expanded['size'], expanded['origin'])
+        except ValueError:
+            return None
+        self.document = self._reframe(expanded)
+        return x0 - expanded['origin'][0], y0 - expanded['origin'][1]
+
+    def _grow_for_colors(self, origin, colors):
+        if self.document.canvas_mode != 'dynamic':
+            return 0, 0
+        return self._grow_to_include(
+            (origin[0] + x, origin[1] + y)
+            for y, row in enumerate(colors) for x, color in enumerate(row) if color[3])
+
     def _apply_colors(self, origin, colors):
         doc = self.document
         rows = [list(row) for row in doc.pixels]
@@ -235,47 +271,68 @@ class Editor:
             else:
                 origin = (self.selection[0] + 1, self.selection[1] + 1)
         self.begin()
+        shift = self._grow_for_colors(origin, colors)
+        if shift is None:
+            self.commit()
+            return
+        origin = (origin[0] + shift[0], origin[1] + shift[1])
         self._apply_colors(origin, colors)
         self.commit()
         self.select(origin, (origin[0] + width - 1, origin[1] + height - 1))
 
-    def resize_canvas(self, width, height, anchor=("center", "center")):
-        """Resize the canvas while retaining pixels relative to a 3x3 anchor."""
-        if not (1 <= width <= 4096 and 1 <= height <= 4096 and width * height <= 2_000_000):
-            raise ValueError("Invalid canvas dimensions")
-        document = self.document
-        if (width, height) == (document.width, document.height):
-            return
+    def resize_bounds(self, width, height, anchor, mode):
+        doc = self.document
         horizontal, vertical = anchor
-        x_offsets = {
-            "left": 0,
-            "center": (width - document.width) // 2,
-            "right": width - document.width,
-        }
-        y_offsets = {
-            "top": 0,
-            "center": (height - document.height) // 2,
-            "bottom": height - document.height,
-        }
-        if horizontal not in x_offsets or vertical not in y_offsets:
-            raise ValueError("Invalid resize anchor")
+        x = {'left': 0, 'center': (doc.width - width + 1) // 2, 'right': doc.width - width}[horizontal]
+        y = {'top': 0, 'center': (doc.height - height + 1) // 2, 'bottom': doc.height - height}[vertical]
+        ox, oy = doc.canvas_origin
+        return canvas_bounds('2D', mode, (width, height), (ox + x, oy + y))
 
+    def cropped_pixel_count(self, bounds):
+        doc = self.document
+        ox, oy = doc.canvas_origin
+        return sum(bool(doc.palette[symbol][3]) and not contains(bounds, (ox + x, oy + y))
+                   for y, row in enumerate(doc.pixels) for x, symbol in enumerate(row))
+
+    def _reframe(self, bounds):
+        doc = self.document
+        ox, oy = doc.canvas_origin
+        left, top = bounds['origin']
+        width, height = bounds['size']
+        metadata = {**doc.metadata, 'canvas_bounds': bounds}
+        if (ox, oy, doc.width, doc.height) == (left, top, width, height):
+            return replace(doc, metadata=metadata)
+
+        palette = dict(doc.palette)
+        transparent = self._symbol(palette, TRANSPARENT)
+        blank = transparent * width
+        rows = [blank] * height
+        start = max(left, ox)
+        end = min(left + width, ox + doc.width)
+        if start < end:
+            prefix, suffix = blank[:start - left], blank[end - left:]
+            previous = None
+            for y in range(max(top, oy), min(top + height, oy + doc.height)):
+                row = doc.pixels[y - oy]
+                if row != previous:
+                    reframed = prefix + row[start - ox:end - ox] + suffix
+                    previous = row
+                rows[y - top] = reframed
+        return replace(doc, width=width, height=height, palette=palette,
+                       pixels=tuple(rows), metadata=metadata)
+
+    def resize_canvas(self, width, height, anchor=("center", "center"), *, mode=None):
+        """Resize relative to a 3x3 anchor while preserving world coordinates."""
+        doc = self.document
+        if mode is None and (width, height) == (doc.width, doc.height):
+            return
+        try:
+            bounds = self.resize_bounds(width, height, anchor, mode or doc.canvas_mode)
+        except KeyError as exc:
+            raise ValueError('Invalid resize anchor') from exc
         self.finish_selection(cancel=True)
         self.begin()
-        palette = dict(document.palette)
-        transparent = self._symbol(palette, TRANSPARENT)
-        rows = [[transparent] * width for _ in range(height)]
-        offset_x, offset_y = x_offsets[horizontal], y_offsets[vertical]
-        for y, row in enumerate(document.pixels):
-            target_y = y + offset_y
-            if not 0 <= target_y < height:
-                continue
-            for x, symbol in enumerate(row):
-                target_x = x + offset_x
-                if 0 <= target_x < width:
-                    rows[target_y][target_x] = symbol
-        self.document = replace(document, width=width, height=height, palette=palette,
-                                pixels=tuple(''.join(row) for row in rows))
+        self.document = self._reframe(bounds)
         self.commit()
 
     def finish_selection(self, cancel=False):
@@ -283,8 +340,13 @@ class Editor:
             colors = self.selection_colors()
             x0, y0, x1, y1 = self.selection
             self.begin()
-            self._apply(((x, y) for y in range(y0, y1) for x in range(x0, x1)), TRANSPARENT)
-            self._apply_colors((x0 + self.move_offset[0], y0 + self.move_offset[1]), colors)
+            destination = (x0 + self.move_offset[0], y0 + self.move_offset[1])
+            shift = self._grow_for_colors(destination, colors)
+            if shift is not None:
+                dx, dy = shift
+                self._apply(((x + dx, y + dy) for y in range(y0, y1) for x in range(x0, x1)),
+                            TRANSPARENT)
+                self._apply_colors((destination[0] + dx, destination[1] + dy), colors)
             self.commit()
         elif self._before is not None:
             self._before = None

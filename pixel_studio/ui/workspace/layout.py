@@ -1,3 +1,4 @@
+import math
 import tkinter as tk
 import json
 import random
@@ -35,8 +36,7 @@ class WorkspaceMixin:
         resource_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[3]))
         assets = resource_root / 'assets' / 'icons'
         self.start_page = StartPage(self, self.project_catalog, self.create_document,
-                                    self.open_voxel_mode, self.load_file,
-                                    self.open_recent, assets)
+                                    self.load_file, self.open_recent, assets)
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
@@ -239,6 +239,7 @@ class WorkspaceMixin:
                 voxel.inspector.pack(fill='x')
                 self.zoom_controls.pack(side='right', padx=(0, 10), before=self.status_label)
                 self.zoom_label.configure(textvariable=voxel.zoom_percent)
+                self._sync_voxel_zoom_range(voxel)
                 self.zoom_scale.configure(variable=voxel.zoom_slider, command=voxel.set_zoom)
             else:
                 self.inspector_bar.pack_forget()
@@ -276,6 +277,17 @@ class WorkspaceMixin:
         panel.on_color_dialog=self.choose_palette_color
         self.tool_panel.attach(self.viewport.canvas)
         self._apply_tools()
+        self._update_pixel_palette_and_status()
+
+    def _sync_voxel_zoom_range(self, voxel):
+        if self.active_voxel is voxel:
+            lower = math.log(min(voxel.minimum_zoom, voxel.zoom))
+            upper = math.log(voxel.MAX_ZOOM)
+            if (float(self.zoom_scale.cget('from')) != lower or
+                    float(self.zoom_scale.cget('to')) != upper):
+                self.zoom_scale.configure(from_=lower, to=upper)
+
+    def _update_pixel_palette_and_status(self):
         document = self.document
         self.palette_panel.update_colors(document, self.current_color)
         if document is None:
@@ -295,12 +307,16 @@ class WorkspaceMixin:
         if show_home == visible:
             return
         if show_home:
+            if visible is False and self._home_window_size is not None:
+                self._save_editor_window_size()
+                self._restore_home_window_size()
             self.header.pack_forget()
             self.editor_frame.pack_forget()
             self.start_page.pack(fill='both', expand=True)
             self.start_page.refresh_projects()
             self.start_page.focus_set()
         else:
+            self._restore_editor_window_size()
             self.start_page.pack_forget()
             self.header.pack(side='top', fill='x')
             self.editor_frame.pack(fill='both', expand=True)

@@ -33,13 +33,13 @@ class SceneHistoryMixin:
         objects = [{k: v for k, v in obj.items() if k not in ('undo', 'redo')}
                    for obj in self.scene_objects]
         return (objects, tuple(self.group_names), tuple(self.group_parents),
-                tuple(self.group_visibility), self.active_object, self.selected_group)
+                tuple(self.group_visibility), self.active_object, self.selected_group, self.canvas_bounds)
 
     def record_scene_history(self):
         record(self.undo_stack, self.redo_stack, self.scene_snapshot())
 
     def restore_scene_snapshot(self, snapshot):
-        objects, names, parents, visibility, active, selected = snapshot
+        objects, names, parents, visibility, active, selected, self.canvas_bounds = snapshot
         old_offset = self.world_offset
         self.scene_objects = [dict(obj) for obj in objects]
         self.group_names, self.group_parents = list(names), list(parents)

@@ -317,6 +317,8 @@ class SettingsMixin:
                 language=self.settings.language,
                 theme=self._settings_theme.get(),
                 values=self._configured_values_from_form(),
+                editor_window_size=self.settings.editor_window_size,
+                editor_window_maximized=self.settings.editor_window_maximized,
             )
         except ValueError:
             messagebox.showerror(tr('dialogs.settings_invalid'), tr('messages.settings_invalid'),

@@ -27,6 +27,27 @@ from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
 class CameraMixin:
+    MIN_VIEW_RADIUS = 16
+    MAX_VIEW_RADIUS = 50
+    MAX_ZOOM = 8
+
+    @property
+    def view_radius(self):
+        if self.canvas_bounds['mode'] == 'fixed':
+            longest_axis = max(self.canvas_bounds['size'])
+        else:
+            bounds = self.scene_extent()
+            longest_axis = max(end - start for start, end in zip(*bounds)) if bounds else 0
+        return min(self.MAX_VIEW_RADIUS, max(self.MIN_VIEW_RADIUS, 2 * longest_axis))
+
+    @property
+    def view_distance(self):
+        return self.camera_distance / min(1.0, self.zoom)
+
+    @property
+    def minimum_zoom(self):
+        return min(1.0, self.camera_distance / self.view_radius)
+
     def cancel_camera_focus(self):
         if self._focus_job is not None:
             self.after_cancel(self._focus_job)
@@ -39,7 +60,7 @@ class CameraMixin:
         self.cancel_camera_focus()
         low, high = bounds
         end = tuple((low[i]+high[i])/2-self.world_offset[i] for i in range(3))
-        distance = max(1, math.sqrt(sum((high[i]-low[i])**2 for i in range(3)))/2)*2.8
+        distance = self._framing_distance(end - start for start, end in zip(low, high))
         start = self.target
         initial_distance, initial_zoom = self.camera_distance, self.zoom
         initial_pan = (self.pan_x, self.pan_y)
@@ -62,22 +83,28 @@ class CameraMixin:
         a, b = math.cos(self.angle), math.sin(self.angle)
         s, t = math.sin(self.elevation), math.cos(self.elevation)
         right, down = (a, -b, 0), (s*b, s*a, -t)
-        focal = max(1, min(self.canvas.winfo_width(), self.canvas.winfo_height())) * 1.18 * self.zoom
-        scale = self.camera_distance / focal
+        focal = max(1, min(self.canvas.winfo_width(), self.canvas.winfo_height())) * 1.18 * max(1.0, self.zoom)
+        scale = self.view_distance / focal
         self.target = tuple(self.target[i] - scale * (dx*right[i] + dy*down[i]) for i in range(3))
         self.schedule_draw()
 
-    def limit_camera(self):
-        # The camera is shared by the scene, not bounded by the active model.
-        self.camera_distance = max(0.1, self.camera_distance)
+    def _framing_distance(self, size):
+        return min(self.view_radius, max(1, math.hypot(*size) / 2) * 2.8)
 
     def reset_view(self):
         self.cancel_camera_focus()
         self._axis_view = None
         self.pan_x=self.pan_y=0
         self.angle,self.elevation,self.zoom=0.65,0.55,1.0
-        self.target=tuple(n/2 for n in self.size)
-        self.camera_distance=max(1,math.sqrt(sum(n*n for n in self.size))/2)*2.8
+        bounds = self.canvas_bounds
+        if bounds['mode'] == 'fixed':
+            self.target = tuple(origin + length / 2 - offset for origin, length, offset
+                                in zip(bounds['origin'], bounds['size'], self.world_offset))
+            size = bounds['size']
+        else:
+            self.target = tuple(n / 2 for n in self.size)
+            size = self.size
+        self.camera_distance = self._framing_distance(size)
         self.schedule_draw()
 
     def set_axis_view(self, axis, sign):
@@ -155,8 +182,10 @@ class CameraMixin:
 
     def scale(self,factor):
         self.cancel_camera_focus()
-        self.zoom=max(0.15,min(8,self.zoom*factor))
-        self.limit_camera()
+        # A resize can reduce the allowed radius while the camera is already outside it.
+        # Keep that view until the user moves in, without allowing it to move farther out.
+        lower = min(self.minimum_zoom, self.zoom)
+        self.zoom = max(lower, min(self.MAX_ZOOM, self.zoom * factor))
         self.schedule_draw()
 
     def set_zoom(self, slider_value):
