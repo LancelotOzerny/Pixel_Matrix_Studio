@@ -387,7 +387,7 @@ class PixelViewport(tk.Frame):
         x0, y0 = self.canvas.coords(self._image_item)
         dx, dy = self.editor.move_offset
         a, b, c, d = self.editor.selection
-        if (dx, dy) != (0, 0):
+        if self.editor.floating_colors is not None or (dx, dy) != (0, 0):
             colors = self.editor.selection_colors()
             image = Image.new('RGBA', (c - a, d - b))
             image.putdata([color for row in colors for color in row])
@@ -446,19 +446,24 @@ class PixelViewport(tk.Frame):
         x, y = point
         doc = self.editor.document
         inside = 0 <= x < doc.width and 0 <= y < doc.height
-        if not inside and (doc.canvas_mode != 'dynamic' or self.tool not in (*SHAPE_TOOLS, 'pencil')):
+        selection = self.editor.selection
+        dx, dy = self.editor.move_offset
+        on_selection = (self.tool == "select" and selection is not None
+                        and selection[0] + dx <= x < selection[2] + dx
+                        and selection[1] + dy <= y < selection[3] + dy)
+        if (not inside and not on_selection
+                and (doc.canvas_mode != 'dynamic' or self.tool not in (*SHAPE_TOOLS, 'pencil'))):
             return
         if inside and self.on_palette_pick(doc.palette[doc.pixels[y][x]]):
             self.refresh()
             return
         if self.tool == "select":
-            selection = self.editor.selection
-            dx, dy = self.editor.move_offset
-            if selection and selection[0] + dx <= x < selection[2] + dx and selection[1] + dy <= y < selection[3] + dy:
+            if on_selection:
                 self._gesture = "move"
                 self._move_start = self.editor.move_offset
             else:
                 self.editor.finish_selection()
+                point = self.pixel_at(event)
                 self.editor.select(point, point)
                 self._gesture = "select"
             self._last_pixel = point

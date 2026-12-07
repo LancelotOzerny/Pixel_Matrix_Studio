@@ -64,6 +64,7 @@ class Editor:
         self.redo_stack = []
         self._before = None
         self.selection = None
+        self.floating_colors = None
         self.move_offset = (0, 0)
 
     @property
@@ -195,6 +196,7 @@ class Editor:
         x0, x1 = sorted((max(0, min(doc.width - 1, start[0])), max(0, min(doc.width - 1, end[0]))))
         y0, y1 = sorted((max(0, min(doc.height - 1, start[1])), max(0, min(doc.height - 1, end[1]))))
         self.selection = (x0, y0, x1 + 1, y1 + 1)
+        self.floating_colors = None
         self.move_offset = (0, 0)
 
     def preview_move(self, dx, dy):
@@ -205,6 +207,8 @@ class Editor:
     def selection_colors(self):
         if self.selection is None:
             return None
+        if self.floating_colors is not None:
+            return self.floating_colors
         x0, y0, x1, y1 = self.selection
         return tuple(tuple(self.document.palette[self.document.pixels[y][x]] for x in range(x0, x1))
                      for y in range(y0, y1))
@@ -230,7 +234,7 @@ class Editor:
             (origin[0] + x, origin[1] + y)
             for y, row in enumerate(colors) for x, color in enumerate(row) if color[3])
 
-    def _apply_colors(self, origin, colors):
+    def _apply_colors(self, origin, colors, *, overlay=False):
         doc = self.document
         rows = [list(row) for row in doc.pixels]
         palette = dict(doc.palette)
@@ -238,13 +242,16 @@ class Editor:
         for y, row in enumerate(colors):
             for x, color in enumerate(row):
                 px, py = origin[0] + x, origin[1] + y
-                if 0 <= px < doc.width and 0 <= py < doc.height:
+                if 0 <= px < doc.width and 0 <= py < doc.height and (not overlay or color[3]):
                     if color not in symbols:
                         symbols[color] = self._symbol(palette, color)
                     rows[py][px] = symbols[color]
         self.document = replace(doc, palette=palette, pixels=tuple(''.join(row) for row in rows))
 
     def delete_selection(self):
+        if self.floating_colors is not None:
+            self.finish_selection(cancel=True)
+            return
         if self.selection is None:
             return
         x0, y0, x1, y1 = self.selection
@@ -279,6 +286,28 @@ class Editor:
         self._apply_colors(origin, colors)
         self.commit()
         self.select(origin, (origin[0] + width - 1, origin[1] + height - 1))
+
+    def float_selection(self, colors):
+        if not colors or not colors[0]:
+            return
+        width, height = len(colors[0]), len(colors)
+        if self.selection is None:
+            x, y = 0, 0
+        else:
+            x, y = self.selection[:2]
+            dx, dy = self.move_offset
+            x, y = x + dx + 1, y + dy + 1
+        doc = self.document
+        if doc.canvas_mode == 'fixed':
+            x = max(0, min(x, doc.width - width))
+            y = max(0, min(y, doc.height - height))
+        ox, oy = doc.canvas_origin
+        self.finish_selection()
+        new_x, new_y = self.document.canvas_origin
+        x, y = x + ox - new_x, y + oy - new_y
+        self.selection = (x, y, x + width, y + height)
+        self.floating_colors = colors
+        self.move_offset = (0, 0)
 
     def resize_bounds(self, width, height, anchor, mode):
         doc = self.document
@@ -336,7 +365,8 @@ class Editor:
         self.commit()
 
     def finish_selection(self, cancel=False):
-        if not cancel and self.selection is not None and self.move_offset != (0, 0):
+        floating = self.floating_colors is not None
+        if not cancel and self.selection is not None and (floating or self.move_offset != (0, 0)):
             colors = self.selection_colors()
             x0, y0, x1, y1 = self.selection
             self.begin()
@@ -344,16 +374,21 @@ class Editor:
             shift = self._grow_for_colors(destination, colors)
             if shift is not None:
                 dx, dy = shift
-                self._apply(((x + dx, y + dy) for y in range(y0, y1) for x in range(x0, x1)),
-                            TRANSPARENT)
-                self._apply_colors((destination[0] + dx, destination[1] + dy), colors)
+                if not floating:
+                    self._apply(((x + dx, y + dy) for y in range(y0, y1) for x in range(x0, x1)),
+                                TRANSPARENT)
+                self._apply_colors((destination[0] + dx, destination[1] + dy), colors, overlay=floating)
             self.commit()
         elif self._before is not None:
             self._before = None
         self.selection = None
+        self.floating_colors = None
         self.move_offset = (0, 0)
 
     def undo(self):
+        if self.floating_colors is not None:
+            self.finish_selection(cancel=True)
+            return
         self.finish_selection(cancel=True)
         _, self.document = step(self.undo_stack, self.redo_stack, self.document)
 

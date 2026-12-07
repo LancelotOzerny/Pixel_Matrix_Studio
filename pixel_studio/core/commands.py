@@ -55,12 +55,14 @@ class CommandMixin:
         if voxel is not None:
             return voxel.dispatch_key(event)
         if event.state & 4:
-            actions = {'d': lambda: self.viewport.finish(),
+            actions = {'d': lambda: self.selection_action('duplicate'),
                        'c': lambda: self.selection_action('copy'),
                        'x': lambda: self.selection_action('cut'),
                        'v': lambda: self.selection_action('paste')}
             if key in actions:
                 return self._shortcut(actions[key])
+        elif key == 'delete':
+            return self._shortcut(lambda: self.selection_action('delete'))
         elif key in ('return', 'escape'):
             return self._shortcut(lambda: self.viewport.finish(cancel=key == 'escape'))
         hotkey = self._event_hotkey(event)

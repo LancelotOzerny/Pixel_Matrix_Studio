@@ -55,7 +55,7 @@ class EditorUITests(unittest.TestCase):
         # Tk cannot synthesize Latin keysyms under every Windows input layout.
         keys = {'<Control-z>': (90, 4), '<Control-Shift-Z>': (90, 5),
                 '<Control-s>': (83, 4), '<Control-Shift-S>': (83, 5),
-                '<Control-d>': (68, 4)}
+                '<Control-d>': (68, 4), '<Control-v>': (86, 4)}
         def send():
             if sys.platform == 'win32' and sequence in keys:
                 code, state = keys[sequence]
@@ -326,20 +326,44 @@ class EditorUITests(unittest.TestCase):
         self.drag((0, 0), (1, 1))
         self.key('<Control-d>')
         self.app.update()
+        self.assertIsNotNone(self.view.editor.floating_colors)
+        self.assertTrue(self.view.canvas.find_withtag('selection'))
+        self.assertFalse(self.view.editor.dirty)
+        self.key('<Delete>')
         self.assertIsNone(self.view.editor.selection)
+        self.assertFalse(self.view.editor.dirty)
 
     def test_selection_copy_cut_paste_and_new_canvas(self):
         self.app.select_tool('select')
         self.drag((0, 0), (1, 0))
         self.app.selection_action('copy')
         self.assertEqual(self.app.selection_clipboard[0][0], (255, 0, 0, 255))
-        self.app.selection_action('paste')
-        self.assertIsNotNone(self.view.editor.selection)
         self.app.selection_action('cut')
-        self.assertEqual(self.view.editor.document.to_image().getpixel((1, 1)), TRANSPARENT)
+        self.assertEqual(self.view.editor.document.to_image().getpixel((1, 0)), TRANSPARENT)
+        self.key('<Control-v>')
+        self.assertIsNotNone(self.view.editor.floating_colors)
         self.app.selection_action('new_canvas')
         self.assertEqual(self.app.document.width, 2)
         self.assertEqual(self.app.document.height, 1)
+
+    def test_floating_paste_moves_without_erasing_initial_destination(self):
+        self.app.select_tool('pencil')
+        self.drag((0, 0), (0, 0))
+        initial = self.app.document
+        self.app.select_tool('select')
+        self.drag((0, 0), (0, 0))
+        self.app.selection_action('copy')
+        self.key('<Control-v>')
+        self.assertEqual(self.view.editor.selection, (1, 1, 2, 2))
+        self.assertEqual(self.app.document, initial)
+        self.drag((1, 1), (3, 2))
+        self.key('<Return>')
+        image = self.app.document.to_image()
+        self.assertEqual(image.getpixel((0, 0)), BLACK)
+        self.assertEqual(image.getpixel((1, 1)), (255, 0, 0, 255))
+        self.assertEqual(image.getpixel((3, 2)), BLACK)
+        self.app.history_action('undo')
+        self.assertEqual(self.app.document, initial)
 
     def test_tool_panel_disposal_is_idempotent(self):
         self.app.open_voxel_mode()

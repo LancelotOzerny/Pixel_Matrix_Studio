@@ -132,8 +132,13 @@ class PixelControllerMixin:
         elif action == 'cut' and editor.selection is not None:
             self.selection_clipboard = editor.selection_colors()
             editor.delete_selection()
-        elif action == 'paste' and self.selection_clipboard is not None:
-            editor.paste_selection(self.selection_clipboard)
+        elif action in ('paste', 'duplicate'):
+            colors = self.selection_clipboard if action == 'paste' else editor.selection_colors()
+            if colors is None:
+                return
+            if viewport is self.viewport and self.active_tool != 'select':
+                self.select_tool('select')
+            editor.float_selection(colors)
         elif action == 'delete' and editor.selection is not None:
             editor.delete_selection()
         elif action == 'delete_outside' and editor.selection is not None:
@@ -153,10 +158,12 @@ class PixelControllerMixin:
         selected = editor.selection is not None
         for action, label_key in (
             ('delete', 'selection.delete'), ('copy', 'selection.copy'), ('cut', 'selection.cut'),
-            ('paste', 'selection.paste'), ('delete_outside', 'selection.delete_outside'),
+            ('paste', 'selection.paste'), ('duplicate', 'selection.duplicate'), ('delete_outside', 'selection.delete_outside'),
             ('cancel', 'selection.cancel'), ('new_canvas', 'selection.new_canvas'),
         ):
-            enabled = selected if action not in ('paste',) else self.selection_clipboard is not None
+            enabled = selected if action != 'paste' else self.selection_clipboard is not None
+            if action == 'delete_outside' and editor.floating_colors is not None:
+                enabled = False
             menu.add_command(label=tr(label_key), state='normal' if enabled else 'disabled',
                              command=lambda action=action: self.selection_action(action, viewport))
         menu.tk_popup(event.x_root, event.y_root)
