@@ -9,7 +9,7 @@ from pixel_studio.settings import EditorSettings, SettingsStore
 
 class SettingsSchemaTests(unittest.TestCase):
     def test_default_json_exposes_current_sections_and_field_types(self):
-        self.assertEqual([category.key for category in categories()], ['appearance', 'hotkeys'])
+        self.assertEqual([category.key for category in categories()], ['appearance', 'hotkeys', 'ai'])
         types = {field.field_type for field in all_fields()}
         self.assertTrue({FieldType.BOOLEAN, FieldType.STRING, FieldType.SIZE, FieldType.COLOR}.issubset(types))
         size = next(field for field in all_fields() if field.keys == ('grid_width', 'grid_height'))

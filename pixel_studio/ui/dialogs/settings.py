@@ -1,4 +1,5 @@
 import tkinter as tk
+import webbrowser
 import json
 import random
 from dataclasses import replace
@@ -89,6 +90,8 @@ class SettingsMixin:
     def _create_setting_variables(self, window: tk.Toplevel) -> None:
         self.setting_values = {}
         self._settings_theme = tk.StringVar(master=window, value=self.settings.theme)
+        self._settings_ai_key = tk.StringVar(master=window, value=self.ai_api_key)
+        self._settings_remember_key = tk.BooleanVar(master=window, value=self.ai_remember_key)
         for field in all_fields():
             for index, key in enumerate(field.keys):
                 if key in self.setting_values:
@@ -207,6 +210,8 @@ class SettingsMixin:
     def _show_settings_category(self, category: str) -> None:
         if self._settings_category_content is None or self._settings_form_renderer is None:
             return
+        self._settings_form_renderer.flush_multiline()
+        self._settings_form_renderer.multiline_widgets.clear()
         for child in self._settings_category_content.winfo_children():
             child.destroy()
         if self._settings_content_canvas is not None:
@@ -220,6 +225,24 @@ class SettingsMixin:
         ttk.Label(content, text=tr(schema_category.title_key), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
         if category == 'hotkeys':
             ttk.Label(content, text=tr('settings.hotkeys_hint'), style='Muted.TLabel').pack(anchor='w', pady=(0, 14))
+        if category == 'ai':
+            connection = ttk.LabelFrame(content, text=tr('ai.connection'), padding=10)
+            connection.pack(fill='x', pady=(0, 10))
+            ttk.Label(connection, text=tr('ai.api_key')).pack(anchor='w')
+            ttk.Entry(connection, show='•', textvariable=self._settings_ai_key).pack(fill='x', pady=4)
+            remember = ttk.Checkbutton(connection, text=tr('ai.remember_key'),
+                                       variable=self._settings_remember_key)
+            remember.pack(anchor='w', pady=4)
+            if not self.ai_credentials.available:
+                remember.state(['disabled'])
+                ttk.Label(connection, text=tr('ai.key_unavailable'), wraplength=355,
+                          style='Muted.TLabel').pack(anchor='w', pady=3)
+            ttk.Label(connection, text=tr('ai.api_hint'), wraplength=355,
+                      style='Muted.TLabel').pack(anchor='w', pady=3)
+            ttk.Button(connection, text=tr('ai.browser'),
+                       command=lambda: webbrowser.open('https://platform.openai.com/api-keys')).pack(fill='x', pady=4)
+            ttk.Label(connection, text=tr('ai.browser_hint'), wraplength=355,
+                      style='Muted.TLabel').pack(anchor='w')
         if category == 'appearance':
             theme_group = ttk.LabelFrame(content, text='Тема интерфейса', padding=10)
             theme_group.pack(fill='x', pady=(0, 10))
@@ -230,6 +253,8 @@ class SettingsMixin:
             group.pack(fill='x', pady=(0, 10))
             for field in schema_group.fields:
                 self._settings_form_renderer.render(group, field)
+        if category == 'ai':
+            ttk.Button(content, text=tr('ai.restore'), command=self._restore_ai_prompts).pack(anchor='e')
         return
         if category == 'hotkeys':
             self._show_hotkey_settings(self._settings_category_content)
@@ -255,6 +280,13 @@ class SettingsMixin:
                     textvariable=self.setting_values['grid_height']).pack(side='left')
         ttk.Label(size_row, text=tr('settings.pixels')).pack(side='left')
         self._make_color_setting(grid, tr('settings.line_color'), 'grid_color')
+
+    def _restore_ai_prompts(self):
+        self._settings_form_renderer.multiline_widgets.clear()
+        for field in all_fields():
+            if field.key in ('ai_prefix', 'ai_suffix'):
+                self.setting_values[field.key].set(field.default)
+        self._show_settings_category('ai')
 
     def _show_hotkey_settings(self, content: ttk.Frame) -> None:
         ttk.Label(content, text=tr('settings.hotkeys'), style='Section.TLabel').pack(anchor='w', pady=(0, 8))
@@ -286,6 +318,7 @@ class SettingsMixin:
         self._settings_content_canvas = None
 
     def _configured_values_from_form(self):
+        self._settings_form_renderer.flush_multiline()
         settings = self.settings
         for field in all_fields():
             raw_values = [self.setting_values[key].get() for key in field.keys]
@@ -324,12 +357,25 @@ class SettingsMixin:
             messagebox.showerror(tr('dialogs.settings_invalid'), tr('messages.settings_invalid'),
                                  parent=self.settings_window or self)
             return
+        key = self._settings_ai_key.get().strip()
+        remember = bool(self._settings_remember_key.get() and key)
+        settings = settings.with_value('ai', 'credentials', 'remember', remember)
+        try:
+            if remember and (self.ai_api_key != key or not self.ai_remember_key):
+                self.ai_credentials.save(key)
+            elif not remember and self.ai_remember_key:
+                self.ai_credentials.clear()
+        except OSError:
+            messagebox.showerror(tr('ai.key_error'), tr('ai.key_unavailable'), parent=self.settings_window or self)
+            return
         try:
             self.settings_store.save(settings)
         except OSError as exc:
             messagebox.showerror(tr('dialogs.settings_save_error'), str(exc), parent=self.settings_window or self)
             return
         self.settings = settings
+        self.ai_api_key = key
+        self.ai_remember_key = remember
         apply_theme(self, settings.theme)
         self.checkerboard_enabled.set(settings.checkerboard_background)
         self._update_tooltips()

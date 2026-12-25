@@ -7,6 +7,10 @@
         {
             "name": "settings.sections.hotkeys",
             "code": "hotkeys"
+        },
+        {
+            "name": "settings.sections.ai",
+            "code": "ai"
         }
     ],
     "settings": [
@@ -208,6 +212,52 @@
                     "storage_keys": [
                         "hotkeys.pan"
                     ]
+                }
+            ]
+        },
+        {
+            "section_code": "ai",
+            "code": "agent",
+            "name": "settings.groups.ai",
+            "items": [
+                {
+                    "code": "ai_model",
+                    "name": "settings.items.ai_model",
+                    "title": "settings.titles.ai_model",
+                    "type": "string",
+                    "default": "gpt-5-mini"
+                },
+                {
+                    "code": "ai_max_calls",
+                    "name": "settings.items.ai_max_calls",
+                    "title": "settings.titles.ai_max_calls",
+                    "type": "number",
+                    "default": 12,
+                    "minimum": 1,
+                    "maximum": 30
+                },
+                {
+                    "code": "ai_max_tokens",
+                    "name": "settings.items.ai_max_tokens",
+                    "title": "settings.titles.ai_max_tokens",
+                    "type": "number",
+                    "default": 6144,
+                    "minimum": 512,
+                    "maximum": 32768
+                },
+                {
+                    "code": "ai_prefix",
+                    "name": "settings.items.ai_prefix",
+                    "title": "settings.titles.ai_prefix",
+                    "type": "multiline",
+                    "default": "Ты — AI-агент Pixel Matrix Studio, редактора пиксельной и воксельной графики. Помогай создавать оригинальные игровые спрайты, текстуры и 3D-модели. Соблюдай разрешение, палитру, пропорции, текущую сцену и задачу пользователя. Сначала изучи проект и выделение."
+                },
+                {
+                    "code": "ai_suffix",
+                    "name": "settings.items.ai_suffix",
+                    "title": "settings.titles.ai_suffix",
+                    "type": "multiline",
+                    "default": "Изменяй черновик через инструменты редактора, сохраняя всё, что не относится к запросу. Не выходи за границы фиксированного холста. После изменений вызови create_screenshot, оцени изображение и исправь замеченные недостатки. В конце кратко сообщи, что изменилось. Ничего не сохраняй без подтверждения пользователя."
                 }
             ]
         }

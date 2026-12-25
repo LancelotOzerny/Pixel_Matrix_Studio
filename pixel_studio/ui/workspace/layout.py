@@ -27,6 +27,7 @@ from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
 from pixel_studio.theme import apply_theme, BG, PANEL, RAISED, TEXT, MUTED, ACCENT, ACCENT_HOVER, BORDER
 from .start_page import StartPage
+from pixel_studio.ui.panels.ai_agent import AgentPanel
 
 
 class WorkspaceMixin:
@@ -40,6 +41,7 @@ class WorkspaceMixin:
 
         body = ttk.Frame(container)
         body.pack(fill='both', expand=True)
+        self._editor_body = body
         self.tool_panes = tk.PanedWindow(body, orient='horizontal', bg=BG, bd=0,
                                          sashwidth=7, sashrelief='flat', opaqueresize=True)
         self.tool_panes.pack(fill='both', expand=True, padx=10, pady=(3, 7))
@@ -154,6 +156,19 @@ class WorkspaceMixin:
         ttk.Button(self.zoom_controls, text='+', width=2, style='Toolbar.TButton',
                    command=lambda: self.active_voxel.scale(1.12)).pack(side='left')
 
+    def toggle_ai_agent(self):
+        if not hasattr(self, 'ai_panel'):
+            self._ai_base_minimum = self.minsize()
+            self.ai_panel = AgentPanel(self._editor_body, self, self.toggle_ai_agent)
+        if self.ai_panel.winfo_manager():
+            self.ai_panel.pack_forget()
+            self.minsize(*self._ai_base_minimum)
+        else:
+            self.ai_panel.pack(side='right', fill='y', padx=(0, 10), pady=(3, 7),
+                               before=self.tool_panes)
+            self.minsize(min(900, self.winfo_screenwidth()), min(500, self.winfo_screenheight()))
+            self.ai_panel.refresh()
+
     def _begin_palette_resize(self, event):
         if len(self.editor_panes.panes()) == 2 and self.editor_panes.identify(event.x, event.y):
             self._palette_dragging = True
@@ -223,6 +238,8 @@ class WorkspaceMixin:
 
     def _tab_changed(self, event: tk.Event | None = None) -> None:
         self._sync_start_page()
+        if hasattr(self, "ai_panel"):
+            self.ai_panel.refresh()
         panel=self.palette_panel
         voxel=self.active_voxel
         if voxel is not self._shown_voxel:
@@ -307,6 +324,8 @@ class WorkspaceMixin:
         if show_home == visible:
             return
         if show_home:
+            if hasattr(self, 'ai_panel') and self.ai_panel.winfo_manager():
+                self.minsize(*self._ai_base_minimum)
             if visible is False and self._home_window_size is not None:
                 self._save_editor_window_size()
                 self._restore_home_window_size()
@@ -316,6 +335,8 @@ class WorkspaceMixin:
             self.start_page.refresh_projects()
             self.start_page.focus_set()
         else:
+            if hasattr(self, 'ai_panel') and self.ai_panel.winfo_manager():
+                self.minsize(min(900, self.winfo_screenwidth()), min(500, self.winfo_screenheight()))
             self._restore_editor_window_size()
             self.start_page.pack_forget()
             self.header.pack(side='top', fill='x')
