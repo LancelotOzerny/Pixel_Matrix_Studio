@@ -1,5 +1,7 @@
 import tkinter as tk
 import webbrowser
+from queue import Empty, Queue
+from threading import Thread
 import json
 import random
 from dataclasses import replace
@@ -22,6 +24,7 @@ from pixel_studio.history_panel import HistoryPanel
 from pixel_studio.shortcuts import canonical, event_binding, event_key, accepts_editor_shortcuts
 from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from pixel_studio.settings_form import SettingsFormRenderer
+from pixel_studio.ai.client import AgentError, OpenAIProvider
 from pixel_studio.settings_schema import FieldType, all_fields, categories
 from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
@@ -243,6 +246,9 @@ class SettingsMixin:
                        command=lambda: webbrowser.open('https://platform.openai.com/api-keys')).pack(fill='x', pady=4)
             ttk.Label(connection, text=tr('ai.browser_hint'), wraplength=355,
                       style='Muted.TLabel').pack(anchor='w')
+            ttk.Button(connection, text=tr('ai.billing'),
+                       command=lambda: webbrowser.open(
+                           'https://platform.openai.com/settings/organization/billing/overview')).pack(fill='x', pady=(5, 0))
         if category == 'appearance':
             theme_group = ttk.LabelFrame(content, text='Тема интерфейса', padding=10)
             theme_group.pack(fill='x', pady=(0, 10))
@@ -252,7 +258,10 @@ class SettingsMixin:
             group = ttk.LabelFrame(content, text=tr(schema_group.title_key), padding=10)
             group.pack(fill='x', pady=(0, 10))
             for field in schema_group.fields:
-                self._settings_form_renderer.render(group, field)
+                if field.key == 'ai_model':
+                    self._render_ai_model_setting(group, field)
+                else:
+                    self._settings_form_renderer.render(group, field)
         if category == 'ai':
             ttk.Button(content, text=tr('ai.restore'), command=self._restore_ai_prompts).pack(anchor='e')
         return
@@ -280,6 +289,64 @@ class SettingsMixin:
                     textvariable=self.setting_values['grid_height']).pack(side='left')
         ttk.Label(size_row, text=tr('settings.pixels')).pack(side='left')
         self._make_color_setting(grid, tr('settings.line_color'), 'grid_color')
+
+    def _render_ai_model_setting(self, parent, field):
+        variable = self.setting_values[field.key]
+        ttk.Label(parent, text=tr(field.label_key)).pack(anchor='w')
+        choice = ttk.Combobox(parent, textvariable=variable, values=(field.default,))
+        choice.pack(fill='x', pady=(3, 5))
+        button = ttk.Button(parent, text=tr('ai.load_models'))
+        button.pack(fill='x', pady=(0, 4))
+        status = ttk.Label(parent, wraplength=355, style='Muted.TLabel')
+        status.pack(fill='x', pady=(0, 3))
+        ttk.Label(parent, text=tr('ai.models_hint'), wraplength=355,
+                  style='Muted.TLabel').pack(fill='x', pady=(0, 6))
+        if variable.get().strip() in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
+            status.configure(text=tr('ai.model_retired'))
+        button.configure(command=lambda: self._load_ai_models(choice, button, status, variable))
+
+    def _load_ai_models(self, choice, button, status, variable):
+        key = self._settings_ai_key.get().strip()
+        if not key:
+            status.configure(text=tr('ai.no_key'))
+            return
+        window = self.settings_window
+        provider = OpenAIProvider(key, variable.get())
+        results = Queue()
+        button.state(['disabled'])
+        status.configure(text=tr('ai.loading_models'))
+
+        def load():
+            try:
+                results.put((True, provider.list_models()))
+            except AgentError as exc:
+                results.put((False, str(exc)))
+            except Exception:
+                results.put((False, tr('ai.error')))
+
+        def poll():
+            if self.settings_window is not window or not choice.winfo_exists():
+                return
+            try:
+                ok, value = results.get_nowait()
+            except Empty:
+                self.after(100, poll)
+                return
+            button.state(['!disabled'])
+            if self._settings_ai_key.get().strip() != key:
+                choice.configure(values=())
+                status.configure(text=tr('ai.model_key_changed'))
+            elif ok:
+                choice.configure(values=value)
+                message = tr('ai.models_loaded', count=len(value))
+                if variable.get().strip() not in value:
+                    message += '\n' + tr('ai.model_unavailable')
+                status.configure(text=message)
+            else:
+                status.configure(text=value)
+
+        Thread(target=load, daemon=True).start()
+        self.after(100, poll)
 
     def _restore_ai_prompts(self):
         self._settings_form_renderer.multiline_widgets.clear()

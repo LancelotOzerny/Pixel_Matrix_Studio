@@ -1,5 +1,6 @@
 """OpenAI Responses API adapter and bounded function-call loop."""
 import json
+import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -68,29 +69,93 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class OpenAIProvider:
     endpoint = 'https://api.openai.com/v1/responses'
+    models_endpoint = 'https://api.openai.com/v1/models'
 
     def __init__(self, api_key, model, max_tokens=6144):
-        self.api_key = api_key
-        self.model = model
+        self.api_key = api_key.strip()
+        self.model = model.strip()
         self.max_tokens = max_tokens
+
+    def _redact(self, value):
+        # Even a legitimate OpenAI error can quote an invalid credential.
+        text = str(value)
+        if self.api_key:
+            text = text.replace(self.api_key, '[redacted]')
+        text = re.sub(r'(?i)\b(?:sk|sess)-[a-z0-9_*.\-]+', '[redacted]', text)
+        text = re.sub(r'(?i)\bBearer\s+\S+', 'Bearer [redacted]', text)
+        return ' '.join(text.split())[:600]
+
+    def _http_error(self, exc, *, generation):
+        detail = {
+            400: 'Model or request is unsupported.',
+            401: 'Invalid API key.',
+            403: 'Access denied.',
+            404: 'Model or endpoint not found. Check the model in AI Agent settings.',
+            429: 'Rate or billing limit reached.',
+        }.get(exc.code, 'Request failed.')
+        code = ''
+        try:
+            # Only display a bounded, sanitized JSON error message, not HTML or raw headers.
+            payload = json.loads(exc.read(65536))
+            error = payload.get('error', {})
+            if isinstance(error, dict):
+                if isinstance(error.get('message'), str) and error['message'].strip():
+                    detail = self._redact(error['message'])
+                raw_code = error.get('code') or error.get('type')
+                if isinstance(raw_code, str):
+                    code = self._redact(raw_code)
+        except (ValueError, TypeError, OSError, AttributeError):
+            pass
+        finally:
+            exc.close()
+        if generation and exc.code == 404 and self.model in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
+            detail += ' GPT-5 mini was retired. Select an available model (e.g. gpt-6.1-terra) in settings.'
+        elif code == 'model_not_found':
+            detail += ' Load the available models in AI Agent settings.'
+        if exc.code == 429:
+            if code in ('rate_limit_exceeded', 'slow_down'):
+                detail += ' Wait before retrying or reduce the token limit.'
+                delay = exc.headers.get('Retry-After', '') if exc.headers else ''
+                if re.fullmatch(r'\d{1,8}', delay):
+                    detail += f' Retry after {delay} sec.'
+            elif code in ('insufficient_quota', 'billing_not_active', 'credit_balance_exhausted',
+                          'api_key_spend_limit_exceeded', 'project_spend_limit_exceeded',
+                          'organization_spend_limit_exceeded', 'organization_usage_limit_exceeded'):
+                detail += ' Check API billing and usage limits before retrying.'
+        return AgentError(f'OpenAI HTTP {exc.code}' + (f' [{code}]' if code else '') + f': {detail}')
+
+    def _request_json(self, url, method, timeout, payload=None):
+        if not self.api_key:
+            raise AgentError('OpenAI API key is missing.')
+        request = Request(url, data=json.dumps(payload).encode() if payload is not None else None,
+                          headers={'Authorization': 'Bearer ' + self.api_key,
+                                   'Content-Type': 'application/json'}, method=method)
+        try:
+            with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            raise self._http_error(exc, generation=method == 'POST') from None
+        except (URLError, TimeoutError, OSError, ValueError):
+            raise AgentError('OpenAI connection failed or timed out.') from None
+
+    def list_models(self, timeout=15):
+        """Read the real model IDs for this key, without submitting a generation request."""
+        result = self._request_json(self.models_endpoint, 'GET', timeout)
+        models = result.get('data') if isinstance(result, dict) else None
+        if not isinstance(models, list):
+            raise AgentError('OpenAI returned an invalid model list.')
+        ids = {item['id'] for item in models
+               if isinstance(item, dict) and isinstance(item.get('id'), str)
+               and re.fullmatch(r'[A-Za-z0-9._:-]{1,256}', item['id'])}
+        # The API list does not advertise capabilities. Keep manual entry and show all
+        # available IDs; the editor needs an image-capable model with function tools.
+        return sorted(ids)
 
     def request(self, items, instructions, tools, timeout):
         payload = {'model': self.model, 'instructions': instructions, 'input': items,
                    'tools': tools, 'parallel_tool_calls': False, 'store': False,
                    'include': ['reasoning.encrypted_content'], 'max_output_tokens': self.max_tokens}
-        request = Request(self.endpoint, data=json.dumps(payload).encode(),
-                          headers={'Authorization': 'Bearer ' + self.api_key,
-                                   'Content-Type': 'application/json'}, method='POST')
-        try:
-            with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
-                return json.load(response)
-        except HTTPError as exc:
-            # Never include the raw provider payload or credentials in logs/UI.
-            detail = {401: 'Invalid API key.', 403: 'Access denied.',
-                      429: 'Rate or billing limit reached.', 400: 'Model or request is unsupported.'}
-            raise AgentError(f'OpenAI HTTP {exc.code}: {detail.get(exc.code, "Request failed.")}') from None
-        except (URLError, TimeoutError, OSError, ValueError):
-            raise AgentError('OpenAI connection failed or timed out.') from None
+        return self._request_json(self.endpoint, 'POST', timeout, payload)
 
 
 def _json_text(data):

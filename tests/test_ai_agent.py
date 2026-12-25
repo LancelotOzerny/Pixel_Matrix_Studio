@@ -3,10 +3,12 @@ import json
 from io import BytesIO
 from threading import Event
 import unittest
+from urllib.error import HTTPError
+from unittest.mock import patch, MagicMock
 
 from PIL import Image
 
-from pixel_studio.ai.client import AgentError, AgentSession, execute_tool
+from pixel_studio.ai.client import AgentError, AgentSession, OpenAIProvider, execute_tool
 from pixel_studio.ai.draft import ProjectDraft
 from pixel_studio.editors.pixel.model import PixelDocument
 from pixel_studio.editors.voxel.model import VoxelMap
@@ -122,6 +124,80 @@ class AgentSessionTests(unittest.TestCase):
                                  answer()])
         with self.assertRaises(AgentError):
             self.run_agent(provider, draft, max_calls=1)
+
+
+class OpenAIProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.provider = OpenAIProvider('sk-test-secret', 'gpt-5-mini')
+
+    def request_error(self, status, payload, headers=None, models=False):
+        data = (json.dumps(payload).encode() if isinstance(payload, dict) else payload)
+        error = HTTPError(self.provider.models_endpoint if models else self.provider.endpoint,
+                          status, 'Failed', headers or {}, BytesIO(data))
+        with patch('pixel_studio.ai.client.build_opener') as opener:
+            opener.return_value.open.side_effect = error
+            with self.assertRaises(AgentError) as caught:
+                if models:
+                    self.provider.list_models()
+                else:
+                    self.provider.request([], 'instructions', [], 10)
+        return str(caught.exception)
+
+    def test_retired_model_404_displays_code_and_replacement(self):
+        error = self.request_error(404, {'error': {
+            'code': 'model_not_found', 'message': 'Model gpt-5-mini is not available.'}})
+        self.assertIn('[model_not_found]', error)
+        self.assertIn('gpt-6.1-terra', error)
+        self.assertIn('Model gpt-5-mini is not available.', error)
+
+    def test_quota_and_rate_limit_are_distinguished(self):
+        quota = self.request_error(429, {'error': {
+            'code': 'insufficient_quota', 'message': 'No quota'}})
+        rate = self.request_error(429, {'error': {
+            'code': 'rate_limit_exceeded', 'message': 'Too many requests'}}, {'Retry-After': '12'})
+        self.assertIn('[insufficient_quota]', quota)
+        self.assertIn('Check API billing', quota)
+        self.assertIn('[rate_limit_exceeded]', rate)
+        self.assertIn('Retry after 12 sec.', rate)
+        self.assertNotIn('Check API billing', rate)
+
+    def test_error_type_fallback_and_credential_redaction(self):
+        error = self.request_error(401, {'error': {
+            'type': 'invalid_request_error', 'code': None,
+            'message': 'Invalid key sk-test-secret or Bearer other-token'}})
+        self.assertIn('[invalid_request_error]', error)
+        self.assertNotIn('sk-test-secret', error)
+        self.assertNotIn('other-token', error)
+        self.assertIn('[redacted]', error)
+
+    def test_non_json_error_has_safe_fallback(self):
+        error = self.request_error(404, b'<html>proxy error</html>')
+        self.assertIn('Model or endpoint not found', error)
+        self.assertNotIn('<html>', error)
+        list_error = self.request_error(404, b'<html>proxy error</html>', models=True)
+        self.assertNotIn('GPT-5 mini was retired', list_error)
+
+    def test_list_models_uses_get_without_generation(self):
+        response = MagicMock()
+        response.__enter__.return_value = BytesIO(json.dumps({
+            'data': [{'id': 'gpt-6.1-terra'}, {'id': 'gpt-5.4-mini'},
+                     {'id': 'gpt-6.1-terra'}, {'unexpected': 'field'}]
+        }).encode())
+        with patch('pixel_studio.ai.client.build_opener') as opener:
+            opener.return_value.open.return_value = response
+            ids = self.provider.list_models()
+            request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(ids, ['gpt-5.4-mini', 'gpt-6.1-terra'])
+        self.assertEqual(request.get_method(), 'GET')
+        self.assertEqual(request.full_url, self.provider.models_endpoint)
+        self.assertIsNone(request.data)
+
+    def test_new_settings_use_new_model_without_changing_user_selection(self):
+        from pixel_studio.settings import EditorSettings
+        settings = EditorSettings()
+        self.assertEqual(settings.get('ai', 'agent', 'ai_model'), 'gpt-6.1-terra')
+        chosen = settings.with_value('ai', 'agent', 'ai_model', 'gpt-5.4-mini')
+        self.assertEqual(chosen.get('ai', 'agent', 'ai_model'), 'gpt-5.4-mini')
 
 
 class CredentialStorageTests(unittest.TestCase):
