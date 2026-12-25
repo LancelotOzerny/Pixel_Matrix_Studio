@@ -68,6 +68,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class OpenAIProvider:
+    label = 'ChatGPT'
     endpoint = 'https://api.openai.com/v1/responses'
     models_endpoint = 'https://api.openai.com/v1/models'
 
@@ -184,6 +185,12 @@ def execute_tool(draft, name, arguments, on_image):
     raise ValueError('Unknown tool.')
 
 
+def editor_tools(draft):
+    return [tool for tool in TOOL_DEFINITIONS
+            if tool['name'] not in (('set_voxels',) if draft.kind == '2D'
+                                    else ('set_pixels', 'resize_canvas'))]
+
+
 class AgentSession:
     """Provider-independent tool orchestration, with explicit request and time budgets."""
 
@@ -198,17 +205,17 @@ class AgentSession:
         content = [{'type': 'input_text', 'text': prompt + '\n\nCurrent editor: ' + context}]
         content.extend(image_input(image) for image in attachments)
         items = list(history) + [{'role': 'user', 'content': content}]
-        definitions = [tool for tool in TOOL_DEFINITIONS
-                       if tool['name'] not in (('set_voxels',) if draft.kind == '2D'
-                                               else ('set_pixels', 'resize_canvas'))]
+        definitions = editor_tools(draft)
+        allowed = {tool['name'] for tool in definitions}
         calls = 0
         deadline = time.monotonic() + self.timeout
         for _ in range(self.max_calls + 3):
             remaining = deadline - time.monotonic()
             if cancel.is_set() or remaining <= 0:
                 raise AgentError('Request cancelled or time limit reached.')
-            progress('ChatGPT…')
-            response = self.provider.request(items, instructions, definitions, min(90, remaining))
+            progress(getattr(self.provider, 'label', 'ChatGPT') + '…')
+            response = self.provider.request(items, instructions, definitions,
+                                             min(getattr(self.provider, 'request_timeout', 90), remaining))
             if cancel.is_set():
                 raise AgentError('Request cancelled.')
             if response.get('status') != 'completed':
@@ -224,6 +231,8 @@ class AgentSession:
                     name = call.get('name', '')
                     progress(name)
                     try:
+                        if name not in allowed:
+                            raise ValueError('Tool unavailable in this project.')
                         result = execute_tool(draft, name, json.loads(call['arguments']), on_image)
                     except (ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
                         result = _json_text({'error': str(exc)[:500]})

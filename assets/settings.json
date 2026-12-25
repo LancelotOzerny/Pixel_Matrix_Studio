@@ -221,6 +221,34 @@
             "name": "settings.groups.ai",
             "items": [
                 {
+                    "code": "ai_provider",
+                    "name": "settings.items.ai_provider",
+                    "title": "settings.titles.ai_provider",
+                    "type": "string",
+                    "default": "OpenAI"
+                },
+                {
+                    "code": "ai_github_model",
+                    "name": "settings.items.ai_github_model",
+                    "title": "settings.titles.ai_github_model",
+                    "type": "string",
+                    "default": "auto"
+                },
+                {
+                    "code": "ai_ollama_model",
+                    "name": "settings.items.ai_ollama_model",
+                    "title": "settings.titles.ai_ollama_model",
+                    "type": "string",
+                    "default": "qwen3-vl:4b"
+                },
+                {
+                    "code": "ai_ollama_url",
+                    "name": "settings.items.ai_ollama_url",
+                    "title": "settings.titles.ai_ollama_url",
+                    "type": "string",
+                    "default": "http://127.0.0.1:11434"
+                },
+                {
                     "code": "ai_model",
                     "name": "settings.items.ai_model",
                     "title": "settings.titles.ai_model",

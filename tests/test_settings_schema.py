@@ -49,3 +49,18 @@ class SettingsSchemaTests(unittest.TestCase):
             store = SettingsStore(Path(temporary) / 'settings.json')
             store.save(settings)
             self.assertEqual(store.load().get('appearance', 'grid', 'grid_size'), [4, 5])
+
+    def test_ai_provider_defaults_and_models_are_persisted_separately(self):
+        settings = EditorSettings()
+        self.assertEqual(settings.get('ai', 'agent', 'ai_provider'), 'OpenAI')
+        settings = settings.with_value('ai', 'agent', 'ai_provider', 'GitHub Copilot')
+        settings = settings.with_value('ai', 'agent', 'ai_github_model', 'gpt-vision')
+        settings = settings.with_value('ai', 'agent', 'ai_ollama_model', 'local-vision')
+        with TemporaryDirectory() as temporary:
+            store = SettingsStore(Path(temporary) / 'settings.json')
+            store.save(settings)
+            restored = store.load()
+            self.assertEqual(restored.get('ai', 'agent', 'ai_provider'), 'GitHub Copilot')
+            self.assertEqual(restored.get('ai', 'agent', 'ai_github_model'), 'gpt-vision')
+            self.assertEqual(restored.get('ai', 'agent', 'ai_ollama_model'), 'local-vision')
+            self.assertEqual(restored.get('ai', 'agent', 'ai_model'), 'gpt-6.1-terra')

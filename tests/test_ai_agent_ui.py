@@ -56,6 +56,22 @@ class AgentPanelUITests(unittest.TestCase):
         self.assertEqual(self.app.document.to_image().getpixel((0, 0)), (0, 0, 0, 0))
         self.assertIsNotNone(session.pending)
 
+    def test_enter_sends_and_shift_enter_adds_newline(self):
+        field = self.panel.input
+        field.focus_force()
+        self.app.update()
+        self.panel._clear_placeholder()
+        field.delete('1.0', 'end')
+        field.insert('1.0', 'Первая строка')
+        with patch.object(self.panel, 'send') as send:
+            field.event_generate('<Shift-Return>')
+            self.app.update()
+            self.assertEqual(field.get('1.0', 'end-1c'), 'Первая строка\n')
+            send.assert_not_called()
+            field.event_generate('<Return>')
+            self.app.update()
+            send.assert_called_once()
+
     def test_settings_panel_and_resize(self):
         self.app.show_settings('ai')
         self.app.update()

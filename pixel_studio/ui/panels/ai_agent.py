@@ -9,7 +9,8 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from pixel_studio import theme
-from pixel_studio.ai.client import AgentSession, OpenAIProvider
+from pixel_studio.ai.client import AgentError
+from pixel_studio.ai.providers import MODEL_FIELDS, create_provider, create_session
 from pixel_studio.ai.draft import ProjectDraft
 from pixel_studio.core.localization import tr
 from pixel_studio.palette import Tooltip
@@ -60,7 +61,10 @@ class AgentPanel(ttk.Frame):
                              fg=theme.TEXT, insertbackground=theme.TEXT, relief='flat',
                              font=('Segoe UI', 10), padx=7, pady=6, undo=True)
         self.input.pack(fill='x', pady=(4, 5))
-        self.input.bind('<Control-Return>', self._send_key)
+        for key in ('Return', 'KP_Enter'):
+            self.input.bind(f'<{key}>', self._send_key)
+            self.input.bind(f'<Control-{key}>', self._send_key)
+            self.input.bind(f'<Shift-{key}>', self._newline_key)
         self.input.bind('<FocusIn>', self._clear_placeholder)
         self.input.bind('<FocusOut>', self._show_placeholder)
         self._placeholder = False
@@ -74,6 +78,7 @@ class AgentPanel(ttk.Frame):
         self.screenshot_button.pack(side='left')
         self.send_button = ttk.Button(toolbar, text='↑', width=3, style='Accent.TButton', command=self.send)
         self.send_button.pack(side='right')
+        Tooltip(self.send_button, tr('ai.keyboard_hint'))
         self.attachment_row = ttk.Frame(bottom, style='Card.TFrame', relief='flat')
         self.attachment_row.pack(fill='x', pady=(3, 0))
         self.attachment_label = ttk.Label(self.attachment_row, style='Card.TLabel')
@@ -149,7 +154,16 @@ class AgentPanel(ttk.Frame):
         return '' if self._placeholder else self.input.get('1.0', 'end-1c').strip()
 
     def _send_key(self, _event):
-        self.send()
+        # Enter must never cancel an active request; cancellation stays on the stop button.
+        if self.job is None:
+            self.send()
+        return 'break'
+
+    def _newline_key(self, _event):
+        self._clear_placeholder()
+        if self.input.tag_ranges('sel'):
+            self.input.delete('sel.first', 'sel.last')
+        self.input.insert('insert', '\n')
         return 'break'
 
     def _session(self):
@@ -180,7 +194,10 @@ class AgentPanel(ttk.Frame):
                 self.input.insert('1.0', session.prompt)
             else:
                 self._show_placeholder()
-        self.model_label.configure(text=f'ChatGPT · {"3D" if self.app.active_voxel else "2D"} · {self._option("ai_model")}')
+        provider_name = self._option('ai_provider')
+        model = self._option(MODEL_FIELDS.get(provider_name, 'ai_model'))
+        label = 'ChatGPT' if provider_name == 'OpenAI' else provider_name
+        self.model_label.configure(text=f'{label} · {"3D" if self.app.active_voxel else "2D"} · {model}')
         self._render_messages(session)
         self._last_rendered_entries = self._rendered_entries()
         self._update_controls()
@@ -202,8 +219,9 @@ class AgentPanel(ttk.Frame):
             bubble.bind('<MouseWheel>', self._scroll)
             bubble.bind('<Button-4>', self._scroll)
             bubble.bind('<Button-5>', self._scroll)
-            if role == 'assistant':
-                title = tk.Label(bubble, text='✦ ChatGPT', bg=theme.VIEW_BG, fg=theme.MUTED, anchor='w')
+            if role == 'assistant' or role.startswith('assistant:'):
+                label = role.partition(':')[2] or 'ChatGPT'
+                title = tk.Label(bubble, text='✦ ' + label, bg=theme.VIEW_BG, fg=theme.MUTED, anchor='w')
                 title.pack(fill='x')
             if isinstance(value, Image.Image):
                 image = value.copy()
@@ -339,7 +357,8 @@ class AgentPanel(ttk.Frame):
         prompt = self._prompt()
         if not prompt and not session.attachments:
             return
-        if not self.app.ai_api_key:
+        provider_name = str(self._option('ai_provider'))
+        if provider_name == 'OpenAI' and not self.app.ai_api_key:
             self._set_status(tr('ai.no_key'))
             self.app.show_settings('ai')
             return
@@ -350,11 +369,12 @@ class AgentPanel(ttk.Frame):
                     self._set_status(tr('ai.changed'))
                     return
                 draft = deepcopy(session.pending)
-            provider = OpenAIProvider(self.app.ai_api_key, str(self._option('ai_model')).strip(),
-                                      int(self._option('ai_max_tokens')))
-            worker = AgentSession(provider, max_calls=int(self._option('ai_max_calls')))
+            provider = create_provider(provider_name, str(self._option(MODEL_FIELDS[provider_name])),
+                                       api_key=self.app.ai_api_key, max_tokens=int(self._option('ai_max_tokens')),
+                                       ollama_url=str(self._option('ai_ollama_url')))
+            worker = create_session(provider, max_calls=int(self._option('ai_max_calls')))
             prefix, suffix = str(self._option('ai_prefix')), str(self._option('ai_suffix'))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, KeyError, AgentError) as exc:
             self._set_status(str(exc))
             return
         prompt = prompt or 'Проанализируй приложенное изображение.'
@@ -378,7 +398,7 @@ class AgentPanel(ttk.Frame):
                                     lambda status: self.events.put((key, 'progress', status)),
                                     lambda image: self.events.put((key, 'image', image)))
                 preview = draft.screenshot() if draft.changed else None
-                self.events.put((key, 'done', (prompt, result, draft, preview)))
+                self.events.put((key, 'done', (prompt, result, draft, preview, provider.label)))
             except Exception as exc:
                 self.events.put((key, 'error', str(exc)[:500]))
 
@@ -407,8 +427,8 @@ class AgentPanel(ttk.Frame):
                     session.status = value
                     session.messages.append(('hint', tr('ai.error') + ': ' + value))
                 elif kind == 'done':
-                    prompt, result, draft, preview = value
-                    session.messages.append(('assistant', result))
+                    prompt, result, draft, preview, label = value
+                    session.messages.append(('assistant:' + label, result))
                     session.history.extend([{'role': 'user', 'content': prompt},
                                             {'role': 'assistant', 'content': result}])
                     session.pending = draft if draft.changed else None
