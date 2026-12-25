@@ -30,9 +30,9 @@ def read_preview(path: Path):
     return kind, pixel_preview(load_document(path))
 
 
-def scene_preview(data):
+def scene_preview(data, size=PREVIEW_SIZE, rotation=0):
     if 'scene_objects' not in data:
-        return voxel_preview(parse_voxels(data)[1])
+        return voxel_preview(_rotate_voxels(parse_voxels(data)[1], rotation), size)
 
     geometry = VoxelMap()
     parents = data.get('group_parents', [])
@@ -57,8 +57,23 @@ def scene_preview(data):
             geometry.heights.pop(position, None)
             if (x, y, z) in voxels.heights:
                 geometry.heights[position] = voxels.heights[x, y, z]
-    return voxel_preview(geometry)
+    return voxel_preview(_rotate_voxels(geometry, rotation), size)
 
+
+
+def _rotate_voxels(voxels, rotation):
+    if not rotation:
+        return voxels
+    result = VoxelMap()
+    for point, color in voxels.items():
+        x, y, z = point
+        for _ in range(rotation % 4):
+            x, y = -y, x
+        rotated = (x, y, z)
+        result[rotated] = color
+        if point in voxels.heights:
+            result.heights[rotated] = voxels.heights[point]
+    return result
 
 def voxel_preview(voxels, size=PREVIEW_SIZE):
     image = Image.new('RGBA', size)

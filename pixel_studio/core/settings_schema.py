@@ -12,6 +12,7 @@ from typing import Any
 class FieldType(str, Enum):
     BOOLEAN = "boolean"
     STRING = "string"
+    MULTILINE = "multiline"
     NUMBER = "number"
     SIZE = "size"
     COLOR = "color"

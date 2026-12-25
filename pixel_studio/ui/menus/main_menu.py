@@ -89,6 +89,8 @@ class MenuMixin:
         new_button = ttk.Button(self.header, text='+', width=3, style='Toolbar.TButton',
                                 command=self.create_document)
         new_button.pack(side='left', padx=(12, 0))
+        ttk.Button(self.header, text='✦ AI Agent', style='Toolbar.TButton',
+                   command=self.toggle_ai_agent).pack(side='right', padx=8)
         if getattr(self, '_shortcuts_bound', False):
             return
         self._shortcuts_bound = True
@@ -135,6 +137,9 @@ class MenuMixin:
         current.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
 
     def add_theme_menu(self, menu):
+        visible = hasattr(self, 'ai_panel') and self.ai_panel.winfo_manager()
+        menu.add_command(label=('Скрыть ' if visible else 'Показать ') + tr('ai.title'),
+                         command=self.toggle_ai_agent)
         submenu = self._popup_menu(menu)
         for name, label in (('dark', 'Тёмная'), ('light', 'Светлая')):
             submenu.add_command(label=('✓ ' if self.settings.theme == name else '') + label,
