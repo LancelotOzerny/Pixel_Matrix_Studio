@@ -431,6 +431,103 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(panel.job)
         self.assertEqual(panel.conversations['project'].status, tr('ai.cancelled'))
 
+    def test_panel_recovers_draft_after_worker_error_and_keeps_retry_context(self):
+        original, draft = pixel_draft()
+        panel = MagicMock()
+        panel.job = None
+        panel.tab = 'project'
+        panel.events = Queue()
+        conversation = Conversation()
+        panel.conversations = {panel.tab: conversation}
+        panel._session.return_value = conversation
+        panel._prompt.return_value = 'Нарисуй меч'
+        panel._capture.return_value = draft
+        panel._option.side_effect = {
+            'ai_provider': 'GitHub Copilot', 'ai_github_model': 'auto',
+            'ai_max_tokens': 6144, 'ai_ollama_url': 'http://127.0.0.1:11434',
+            'ai_max_calls': 12, 'ai_prefix': '', 'ai_suffix': '',
+        }.__getitem__
+        panel._record_failure.side_effect = lambda *args: AgentPanel._record_failure(panel, *args)
+        provider = SimpleNamespace(label='GitHub Copilot')
+        worker = MagicMock(timeout=240)
+
+        def run(current, _history, _prompt, _attachments, _prefix, _suffix, _cancel, _progress, image):
+            current.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])
+            image(current.screenshot())
+            current.set_pixels([0, 0], {'a': '#00ff00'}, ['a'])
+            raise AgentError('connection failed')
+
+        worker.run.side_effect = run
+        with patch('pixel_studio.ui.panels.ai_agent.create_provider', return_value=provider), \
+             patch('pixel_studio.ui.panels.ai_agent.create_session', return_value=worker), \
+             patch('pixel_studio.ui.panels.ai_agent.Thread') as thread:
+            thread.side_effect = lambda target, daemon: SimpleNamespace(start=target)
+            AgentPanel.send(panel)
+            AgentPanel._poll(panel)
+
+        self.assertIsNone(panel.job)
+        self.assertIsNotNone(conversation.pending)
+        self.assertIsNot(conversation.pending, draft)
+        self.assertEqual(conversation.pending.document.to_image().getpixel((0, 0)), (0, 255, 0, 255))
+        self.assertEqual(conversation.preview.getpixel((0, 0)), (0, 255, 0, 255))
+        self.assertEqual(original.pixels, ('....',) * 3)
+        self.assertEqual(conversation.status, tr('ai.partial_draft'))
+        self.assertIn('connection failed', conversation.messages[-2][1])
+        self.assertEqual(conversation.history[-2]['content'], 'Нарисуй меч')
+        self.assertIn(tr('ai.failed_history'), conversation.history[-1]['content'])
+        panel.apply.assert_not_called()
+
+    def test_panel_timeout_recovers_last_rendered_checkpoint(self):
+        _, draft = pixel_draft()
+        draft.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])
+        panel = MagicMock()
+        job = AgentJob('project', Event(), time.monotonic() - 1, prompt='Рисуй')
+        panel.job = job
+        conversation = Conversation(status='waiting')
+        panel.conversations = {'project': conversation}
+        panel._record_failure.side_effect = lambda *args: AgentPanel._record_failure(panel, *args)
+        job.checkpoint = (draft, draft.screenshot())
+        AgentPanel._stop_job(panel, tr('ai.request_timeout'), show_error=True)
+        self.assertTrue(job.cancel.is_set())
+        self.assertIsNone(panel.job)
+        self.assertIs(conversation.pending, draft)
+        self.assertEqual(conversation.status, tr('ai.partial_draft'))
+        panel.apply.assert_not_called()
+
+    def test_panel_failure_with_no_new_edit_preserves_previous_draft(self):
+        _, draft = pixel_draft()
+        draft.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])
+        conversation = Conversation(pending=draft, preview=draft.screenshot())
+        job = AgentJob('project', Event(), time.monotonic() + 10, prompt='Добавь рукоять')
+        AgentPanel._record_failure(MagicMock(), job, conversation, 'offline')
+        self.assertIs(conversation.pending, draft)
+        self.assertEqual(conversation.status, tr('ai.previous_draft'))
+
+    def test_panel_apply_command_is_local_and_reports_actual_status(self):
+        _, draft = pixel_draft()
+        draft.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])
+        for pending in (draft, None):
+            with self.subTest(pending=pending is not None):
+                panel = MagicMock()
+                panel.job = None
+                conversation = Conversation(pending=pending)
+                panel._session.return_value = conversation
+                panel._prompt.return_value = 'Примени изменения!'
+                def apply():
+                    conversation.pending = None
+                    conversation.status = tr('ai.applied')
+                panel.apply.side_effect = apply
+                with patch('pixel_studio.ui.panels.ai_agent.create_provider') as provider:
+                    AgentPanel.send(panel)
+                provider.assert_not_called()
+                if pending is None:
+                    panel.apply.assert_not_called()
+                    expected = tr('ai.no_pending')
+                else:
+                    panel.apply.assert_called_once()
+                    expected = tr('ai.applied')
+                self.assertEqual(conversation.messages[-1], ('hint', expected))
+
     def test_enter_and_shift_enter_handlers(self):
         panel = MagicMock()
         panel.job = None

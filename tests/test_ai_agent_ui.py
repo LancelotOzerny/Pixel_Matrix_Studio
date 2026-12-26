@@ -42,6 +42,21 @@ class AgentPanelUITests(unittest.TestCase):
         self.app.viewport.refresh()
         self.assertEqual(self.app.document, original)
 
+    def test_explicit_chat_apply_uses_editor_without_provider(self):
+        draft = self.panel._capture()
+        draft.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])
+        session = self.panel._session()
+        session.pending, session.preview = draft, draft.screenshot()
+        field = self.panel.input
+        self.panel._clear_placeholder()
+        field.delete('1.0', 'end')
+        field.insert('1.0', 'Примени изменения')
+        with patch('pixel_studio.ui.panels.ai_agent.create_provider') as provider:
+            self.panel.send()
+        provider.assert_not_called()
+        self.assertIsNone(session.pending)
+        self.assertEqual(self.app.document.to_image().getpixel((0, 0)), (255, 0, 0, 255))
+
     def test_stale_draft_is_not_applied(self):
         draft = self.panel._capture()
         draft.set_pixels([0, 0], {'a': '#ff0000'}, ['a'])

@@ -58,7 +58,8 @@ RULES = (
     'Never claim to have edited the project without a successful tool call. '
     'Only edit what the user asks for. Coordinates and canvas bounds are provided by the tools. '
     'After editing, call create_screenshot and visually assess the actual rendered result; correct errors when needed. '
-    'The user must approve the draft before it changes the editor. Do not generate full JSON in chat when a tool can apply it.'
+    'You can edit only the draft; you cannot apply it to the live project. Never claim that changes have been applied. '
+    'The editor applies the draft only on explicit user approval. Do not generate full JSON in chat when a tool can edit the draft.'
 )
 
 

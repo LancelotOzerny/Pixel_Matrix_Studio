@@ -35,6 +35,8 @@ class AgentJob:
     cancel: Event
     deadline: float
     started: float = field(default_factory=time.monotonic)
+    prompt: str = ''
+    checkpoint: tuple[ProjectDraft, Image.Image] | None = None
 
 
 class AgentPanel(ttk.Frame):
@@ -375,6 +377,22 @@ class AgentPanel(ttk.Frame):
         prompt = self._prompt()
         if not prompt and not session.attachments:
             return
+        # Treat only an explicit, standalone approval typed by the user as
+        # the same action as the Apply button. Never let the model approve.
+        if not session.attachments and ' '.join(prompt.casefold().rstrip('.!').split()) in (
+                'примени изменения', 'применить изменения', 'примени черновик',
+                'применить черновик', 'apply changes', 'apply draft'):
+            self._clear_placeholder()
+            self.input.delete('1.0', 'end')
+            session.messages.append(('user', prompt))
+            if session.pending is None:
+                session.status = tr('ai.no_pending')
+            else:
+                self.apply()
+            session.messages.append(('hint', session.status))
+            session.messages = session.messages[-60:]
+            self.refresh()
+            return
         provider_name = str(self._option('ai_provider'))
         if provider_name == 'OpenAI' and not self.app.ai_api_key:
             self._set_status(tr('ai.no_key'))
@@ -398,7 +416,8 @@ class AgentPanel(ttk.Frame):
         prompt = prompt or 'Проанализируй приложенное изображение.'
         key = self.tab
         cancel = Event()
-        job = AgentJob(key, cancel, time.monotonic() + worker.timeout + 20)
+        job = AgentJob(key, cancel, time.monotonic() + worker.timeout + 20, prompt=prompt)
+        initial_revision = draft.revision
         self.job = job
         attachments = list(session.attachments)
         history = list(session.history[-20:])
@@ -411,15 +430,30 @@ class AgentPanel(ttk.Frame):
         self.input.delete('1.0', 'end')
         self.refresh()
 
+        def publish_image(image):
+            # Capture a detached snapshot of exactly what was rendered. The
+            # worker may continue editing or hang after the preview is sent.
+            snapshot = deepcopy(draft) if draft.revision != initial_revision and draft.changed else None
+            self.events.put((job, 'image', (image, snapshot)))
+
         def run():
             try:
                 result = worker.run(draft, history, prompt, attachments, prefix, suffix, cancel,
                                     lambda status: self.events.put((job, 'progress', status)),
-                                    lambda image: self.events.put((job, 'image', image)))
+                                    publish_image)
                 preview = draft.screenshot() if draft.changed else None
                 self.events.put((job, 'done', (prompt, result, draft, preview, provider.label)))
             except Exception as exc:
-                self.events.put((job, 'error', str(exc)[:500]))
+                checkpoint = None
+                if not cancel.is_set() and draft.revision != initial_revision and draft.changed:
+                    try:
+                        snapshot = deepcopy(draft)
+                        checkpoint = (snapshot, snapshot.screenshot())
+                    except Exception:
+                        # If rendering the latest revision fails, the UI can
+                        # still recover the last successfully rendered snapshot.
+                        pass
+                self.events.put((job, 'error', (str(exc)[:500], checkpoint)))
 
         Thread(target=run, daemon=True).start()
 
@@ -432,9 +466,30 @@ class AgentPanel(ttk.Frame):
         if session is not None:
             session.status = status
             if show_error:
-                session.messages.append(('hint', tr('ai.error') + ': ' + status))
-                session.messages = session.messages[-60:]
+                self._record_failure(job, session, status)
         self._update_controls()
+
+    def _record_failure(self, job, session, error, checkpoint=None):
+        session.status = error
+        session.messages.append(('hint', tr('ai.error') + ': ' + error))
+        recovered = checkpoint or job.checkpoint
+        if recovered is not None:
+            session.pending, session.preview = recovered
+            session.status = tr('ai.partial_draft')
+            session.messages.append(('hint', session.status))
+        elif session.pending is not None:
+            session.status = tr('ai.previous_draft')
+            session.messages.append(('hint', session.status))
+        # A follow-up such as "Repeat" needs the failed request, not a fictional
+        # successful assistant response. Keep the actual outcome in context.
+        if job.prompt:
+            outcome = tr('ai.failed_history')
+            if session.pending is not None:
+                outcome += ' ' + session.status
+            session.history.extend([{'role': 'user', 'content': job.prompt},
+                                    {'role': 'assistant', 'content': outcome}])
+            session.history = session.history[-20:]
+        session.messages = session.messages[-60:]
 
     def _poll(self):
         changed = False
@@ -457,10 +512,13 @@ class AgentPanel(ttk.Frame):
                         translated = tr(tool_key)
                         session.status = value if translated == tool_key else translated
                     elif kind == 'image':
-                        session.messages.append(('image', value))
+                        image, snapshot = value
+                        session.messages.append(('image', image))
+                        if snapshot is not None:
+                            job.checkpoint = (snapshot, image)
                     elif kind == 'error':
-                        session.status = value
-                        session.messages.append(('hint', tr('ai.error') + ': ' + value))
+                        error, checkpoint = value
+                        self._record_failure(job, session, error, checkpoint)
                     elif kind == 'done':
                         prompt, result, draft, preview, label = value
                         session.messages.append(('assistant:' + label, result))
