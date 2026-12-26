@@ -6,7 +6,8 @@ from pathlib import Path
 from PIL import Image, ImageColor, ImageDraw
 
 from pixel_studio.core.project_format import project_type
-from pixel_studio.editors.voxel.model import VoxelMap, parse_voxels, surface_faces
+from pixel_studio.editors.voxel.model import parse_voxels, surface_faces
+from pixel_studio.editors.voxel.object_transforms import merge_on_grid, object_faces, validate_scale, UNIT_SCALE
 from .serialization import load_document
 
 
@@ -34,7 +35,7 @@ def scene_preview(data):
     if 'scene_objects' not in data:
         return voxel_preview(parse_voxels(data)[1])
 
-    geometry = VoxelMap()
+    geometry = []
     parents = data.get('group_parents', [])
     visibility = data.get('group_visibility', [])
     for obj in data['scene_objects']:
@@ -50,26 +51,33 @@ def scene_preview(data):
         if group is not None:
             continue
         _, voxels = parse_voxels(obj['model'])
-        offset_x, offset_y, offset_z = obj['offset']
-        for (x, y, z), color in voxels.items():
-            position = (x + offset_x, y + offset_y, z + offset_z)
-            geometry.copy_cell(voxels, (x, y, z), position)
-    return voxel_preview(geometry)
+        geometry.append(dict(obj, voxels=voxels, scale=validate_scale(obj.get('scale', UNIT_SCALE))))
+    if geometry:
+        try:
+            merged, _ = merge_on_grid(geometry)
+            geometry = [merged]
+        except ValueError:
+            pass
+    return face_preview(face for obj in geometry for face in object_faces(obj))
 
 
 def voxel_preview(voxels, size=PREVIEW_SIZE):
+    return face_preview(surface_faces(voxels), size)
+
+
+def face_preview(geometry, size=PREVIEW_SIZE):
     image = Image.new('RGBA', size)
-    if not voxels:
-        return image
     faces = []
     shading = {(1, 0, 0): .76, (0, 1, 0): .58, (0, 0, 1): 1}
-    for axis, points, color in surface_faces(voxels):
+    for axis, points, color in geometry:
         if axis not in shading:
             continue
         polygon = [(x - y, (x + y) / 2 - z) for x, y, z in points]
         depth = sum(x + y + z for x, y, z in points)
         fill = tuple(round(channel * shading[axis]) for channel in ImageColor.getrgb(color))
         faces.append((depth, polygon, fill))
+    if not faces:
+        return image
     left = min(x for _, polygon, _ in faces for x, _ in polygon)
     right = max(x for _, polygon, _ in faces for x, _ in polygon)
     top = min(y for _, polygon, _ in faces for _, y in polygon)

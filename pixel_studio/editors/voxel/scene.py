@@ -21,8 +21,9 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
-from .bounds import scene_cells, world_cells
-from .object_transforms import combine_objects, rotate_object, scale_object
+from .bounds import scene_boxes, world_cell_boxes
+from .object_transforms import (UNIT_SCALE, combine_objects, merge_on_grid, object_scale,
+                                physical_size, rotate_object, scale_object, world_point)
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -56,7 +57,15 @@ class SceneMixin:
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
             obj.update(size=self.size, voxels=self.voxels,
-                       offset=self.world_offset)
+                       offset=self.world_offset, scale=self.voxel_scale)
+
+    @property
+    def physical_size(self):
+        return tuple(n * s for n, s in zip(self.size, self.voxel_scale))
+
+    def local_render_point(self, point):
+        """Active object's logical coordinates to centered world-space view."""
+        return tuple((point[i] - self.size[i] / 2) * self.voxel_scale[i] for i in range(3))
 
     def select_scene_objects(self, indices, primary=None, anchor=None):
         indices = set(indices)
@@ -95,6 +104,7 @@ class SceneMixin:
         self.active_object = index
         self.size, self.voxels = obj['size'], obj['voxels']
         self.world_offset = obj['offset']
+        self.voxel_scale = object_scale(obj)
 
         self.cancel_selection_drag()
         self.selection.clear()
@@ -107,12 +117,12 @@ class SceneMixin:
 
     def create_scene_object(self, group):
         self.store_scene_object()
-        x = max((obj['offset'][0] + obj['size'][0]
-                 for obj in self.scene_objects), default=-1) + 1
+        x = math.ceil(max((obj['offset'][0] + physical_size(obj)[0]
+                 for obj in self.scene_objects), default=-1)) + 1
         position = self.new_object_position((x, 0, 0))
         if position is None:
             return
-        bounds = self.bounds_after_edit((position,))
+        bounds = self.bounds_after_edit(((position, tuple(p + 1 for p in position)),))
         self.record_scene_history()
         if group is None:
             group = self.add_scene_group('Окружение')
@@ -123,7 +133,7 @@ class SceneMixin:
         self.group_visibility[group] = True
         self.scene_objects.append(dict(name=f'Объект {len(self.scene_objects) + 1}',
                                        group=group, size=(1, 1, 1), voxels=voxels,
-                                       offset=position, undo=[], redo=[]))
+                                       offset=position, scale=UNIT_SCALE, undo=[], redo=[]))
         self.activate_scene_object(len(self.scene_objects) - 1)
         self.dirty = True
         self.parent.voxel_title(self)
@@ -196,7 +206,7 @@ class SceneMixin:
 
     def insert_scene_node(self, snapshot):
         objects = deepcopy(snapshot['objects'])
-        bounds = self.bounds_after_edit(scene_cells(objects))
+        bounds = self.bounds_after_edit(scene_boxes(objects))
         if bounds is None:
             return
         self.record_scene_history()
@@ -281,6 +291,7 @@ class SceneMixin:
             self.size = (1, 1, 1)
             self.voxels = VoxelMap()
             self.world_offset = (0, 0, 0)
+            self.voxel_scale = UNIT_SCALE
             self.reset_view()
         self.scene_structure_changed()
 
@@ -348,7 +359,7 @@ class SceneMixin:
         if not objects:
             return None
         low = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))
-        high = tuple(max(obj['offset'][i] + obj['size'][i] for obj in objects)
+        high = tuple(max(obj['offset'][i] + physical_size(obj)[i] for obj in objects)
                      for i in range(3))
         return low, high
 
@@ -358,6 +369,9 @@ class SceneMixin:
             return [i for i, obj in enumerate(self.scene_objects) if obj['group'] in groups]
         return sorted(self.selected_objects)
 
+    def scene_move_step(self, axis):
+        return min([1, *(object_scale(self.scene_objects[i])[axis] for i in self.selected_scene_indices())])
+
     def move_scene_selection(self, delta):
         self.store_scene_object()
         indices = self.selected_scene_indices()
@@ -365,10 +379,10 @@ class SceneMixin:
             return
         if not any(delta):
             return
-        offsets = {index: tuple(start + step for start, step in
-                                zip(self.scene_objects[index]['offset'], delta)) for index in indices}
-        bounds = self.bounds_after_edit(cell for index, offset in offsets.items()
-                                       for cell in world_cells(self.scene_objects[index]['voxels'], offset))
+        offsets = {index: world_point(delta, self.scene_objects[index]['offset']) for index in indices}
+        bounds = self.bounds_after_edit(box for index, offset in offsets.items()
+                                       for box in world_cell_boxes(self.scene_objects[index]['voxels'], offset,
+                                                                   object_scale(self.scene_objects[index])))
         if bounds is None:
             return
         self.cancel_camera_focus()
@@ -385,7 +399,7 @@ class SceneMixin:
         return True
 
     def _apply_object_transform(self, transformed):
-        bounds = self.bounds_after_edit(scene_cells(transformed.values()))
+        bounds = self.bounds_after_edit(scene_boxes(transformed.values()))
         if bounds is None:
             return False
         self.record_scene_history()
@@ -396,6 +410,7 @@ class SceneMixin:
             obj = self.scene_objects[self.active_object]
             old_offset = self.world_offset
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+            self.voxel_scale = object_scale(obj)
             self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
         self.cancel_camera_focus()
         self.scene_structure_changed()
@@ -441,9 +456,8 @@ class SceneMixin:
             return False
         primary = self.active_object if self.active_object in indices else indices[-1]
         ordered = [i for i in indices if i != primary] + [primary]
-        geometry, conflicts = combine_objects(self.scene_objects[i] for i in ordered)
         try:
-            size, voxels, offset = normalize_with_shift(geometry)
+            geometry, conflicts = merge_on_grid(self.scene_objects[i] for i in ordered)
         except ValueError as exc:
             self.status.set(str(exc))
             return False
@@ -452,7 +466,7 @@ class SceneMixin:
             return False
         self.record_scene_history()
         obj = self.scene_objects[primary]
-        merged = dict(obj, size=size, voxels=voxels, offset=offset, undo=[], redo=[])
+        merged = dict(obj, **geometry, undo=[], redo=[])
         removed = set(indices)
         start = sum(i not in removed for i in range(min(indices)))
         self.scene_objects = [obj for i, obj in enumerate(self.scene_objects) if i not in removed]
@@ -465,4 +479,7 @@ class SceneMixin:
     def scene_geometry(self, indices=None):
         self.store_scene_object()
         objects = self.scene_objects if indices is None else [self.scene_objects[i] for i in indices]
-        return combine_objects(objects)[0]
+        if any(object_scale(obj) != UNIT_SCALE or any(p != round(p) for p in obj['offset'])
+               for obj in objects):
+            raise ValueError('Сцена содержит масштабированные объекты. Используйте экспорт модели.')
+        return combine_objects(dict(obj, offset=tuple(round(p) for p in obj['offset'])) for obj in objects)[0]

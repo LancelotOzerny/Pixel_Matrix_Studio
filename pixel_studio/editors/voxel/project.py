@@ -22,10 +22,13 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
-from .bounds import scene_cells
+from .bounds import enclosing_boxes, scene_boxes
+from .object_transforms import (UNIT_SCALE, merge_on_grid, object_faces, object_scale,
+                                validate_scale)
+from .model import export_obj_faces
 from pixel_studio.core.localization import tr
 from pixel_studio.ui.dialogs.new_project import NewProjectDialog
-from pixel_studio.projects.bounds import canvas_bounds, enclosing_canvas
+from pixel_studio.projects.bounds import canvas_bounds
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -90,18 +93,20 @@ class VoxelProjectMixin:
         objects = []
         for entry in data.get('scene_objects', []):
             obj_size, obj_voxels = parse_voxels(entry['model'])
-            offset = tuple(entry['offset'])
-            if len(offset) != 3 or any(type(n) is not int for n in offset):
+            offset = entry['offset']
+            if (not isinstance(offset, (list, tuple)) or len(offset) != 3
+                    or any(type(n) not in (int, float) or not math.isfinite(n) for n in offset)):
                 raise ValueError('Некорректная позиция объекта')
             if not obj_voxels or type(entry['group']) is not int or not 0 <= entry['group'] < len(names):
                 raise ValueError('Некорректный объект сцены')
             objects.append(dict(name=str(entry['name']), group=entry['group'],
-                                size=obj_size, voxels=obj_voxels, offset=offset,
+                                size=obj_size, voxels=obj_voxels, offset=tuple(offset),
+                                scale=validate_scale(entry.get('scale', UNIT_SCALE)),
                                 visible=entry.get('visible', True) is not False,
                                 undo=[], redo=[]))
         if 'scene_objects' not in data and self.voxels:
             objects = [dict(name='Модель', group=0, size=self.size,
-                            voxels=self.voxels, offset=(0, 0, 0), undo=[], redo=[])]
+                            voxels=self.voxels, offset=(0, 0, 0), scale=UNIT_SCALE, undo=[], redo=[])]
         raw_bounds = data.get('canvas_bounds', {'mode': 'dynamic', 'size': [16] * 3})
         if not isinstance(raw_bounds, dict):
             raise ValueError('Некорректные границы холста')
@@ -111,7 +116,7 @@ class VoxelProjectMixin:
         if not isinstance(size, list) or not isinstance(origin, list):
             raise ValueError('Некорректные границы холста')
         bounds = canvas_bounds('3D', mode, size, origin)
-        extent = enclosing_canvas(bounds, scene_cells(objects))
+        extent = enclosing_boxes(bounds, scene_boxes(objects))
         if mode == 'fixed' and extent != bounds:
             if 'origin' in raw_bounds:
                 raise ValueError('Воксели выходят за границы фиксированного холста')
@@ -135,6 +140,7 @@ class VoxelProjectMixin:
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.world_offset=obj['offset']
+        self.voxel_scale = object_scale(obj)
         self.redraw_hierarchy()
         self.selected_cell=None
         self.cancel_selection_drag()
@@ -161,7 +167,7 @@ class VoxelProjectMixin:
             data['group_visibility'] = self.group_visibility.copy()
             data['scene_objects'] = [
                 dict(name=obj['name'], group=obj['group'], offset=list(obj['offset']),
-                     visible=obj.get('visible', True),
+                     visible=obj.get('visible', True), scale=list(object_scale(obj)),
                      model=model_data(obj['size'], obj['voxels']))
                 for obj in self.scene_objects
             ]
@@ -179,15 +185,30 @@ class VoxelProjectMixin:
         self.parent.voxel_title(self)
         return True
 
+    def _export_obj_objects(self, path, objects, local=False):
+        if not objects:
+            export_obj(path, VoxelMap())
+            return
+        origin = tuple(min(obj['offset'][i] for obj in objects) for i in range(3)) if local else (0, 0, 0)
+        # Exact flattening culls inner faces when all objects share a grid.
+        # Mixed scales never get resampled: export each transformed mesh.
+        try:
+            merged, _ = merge_on_grid(objects)
+            objects = [merged]
+        except ValueError:
+            pass
+        shifted = [dict(obj, offset=tuple(obj['offset'][i] - origin[i] for i in range(3)))
+                   for obj in objects]
+        export_obj_faces(path, (face for obj in shifted for face in object_faces(obj)))
+
     def export(self):
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.obj',filetypes=[('OBJ','*.obj')])
         if path:
             try:
-                export_obj(path,self.scene_geometry())
-            except OSError as e:
+                self.store_scene_object()
+                self._export_obj_objects(path, self.scene_objects)
+            except (OSError, ValueError) as e:
                 messagebox.showerror('OBJ',str(e),parent=self)
-
-
 
     def export_scene_selection(self):
         indices = self.selected_scene_indices()
@@ -199,19 +220,28 @@ class VoxelProjectMixin:
             filetypes=[('OBJ', '*.obj'), ('JSON', '*.json')])
         if not path:
             return False
+        self.store_scene_object()
+        objects = [self.scene_objects[i] for i in indices]
         try:
-            geometry = self.scene_geometry(indices)
-            if not geometry:
-                return False
             if Path(path).suffix.lower() == '.json':
-                size, voxels, _ = normalize_with_shift(geometry)
-                save_json(versioned(model_data(size, voxels), '3D'), Path(path))
+                # Preserve the old compact model format for unit-sized selections.
+                if all(object_scale(obj) == UNIT_SCALE and all(p == round(p) for p in obj['offset'])
+                       for obj in objects):
+                    size, voxels, _ = normalize_with_shift(self.scene_geometry(indices))
+                    data = model_data(size, voxels)
+                else:
+                    origin = tuple(min(obj['offset'][i] for obj in objects) for i in range(3))
+                    first = objects[0]
+                    data = model_data(first['size'], first['voxels'])
+                    data.update(group_names=['Модель'], group_parents=[None], group_visibility=[True],
+                                scene_objects=[
+                                    dict(name=obj['name'], group=0, visible=obj.get('visible', True),
+                                         offset=[round(obj['offset'][i] - origin[i], 10) for i in range(3)],
+                                         scale=list(object_scale(obj)), model=model_data(obj['size'], obj['voxels']))
+                                    for obj in objects])
+                save_json(versioned(data, '3D'), Path(path))
             else:
-                origin = tuple(min(p[i] for p in geometry) for i in range(3))
-                local = VoxelMap()
-                for cell in geometry:
-                    local.copy_cell(geometry, cell, tuple(cell[i] - origin[i] for i in range(3)))
-                export_obj(path, local)
+                self._export_obj_objects(path, objects, local=True)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Экспорт модели', str(exc), parent=self)
             return False

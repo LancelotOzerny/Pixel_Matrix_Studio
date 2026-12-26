@@ -20,6 +20,7 @@ from pixel_studio.project_format import project_type, versioned
 from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEXT
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
+from .object_transforms import UNIT_SCALE, object_scale
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -52,8 +53,10 @@ class SceneHistoryMixin:
         if active is not None:
             obj = self.scene_objects[active]
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
+            self.voxel_scale = object_scale(obj)
         else:
             self.size, self.voxels, self.world_offset = (1, 1, 1), VoxelMap(), (0, 0, 0)
+            self.voxel_scale = UNIT_SCALE
         self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
         if self.is_edit_mode() and len(self.selected_objects) != 1 and self.selected_group is None:
             self.toggle_scene_mode()

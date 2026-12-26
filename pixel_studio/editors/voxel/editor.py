@@ -109,17 +109,51 @@ def normalize_model(voxels):
         result.copy_cell(voxels, p, q)
     return size,result
 
-def brush_cells(cell, normal, size):
-    """Square footprint on the plane perpendicular to the picked face."""
+def brush_dimensions(size, normal):
+    """XYZ dimensions; legacy scalar callers use a single square face stamp."""
     axis = next(i for i, n in enumerate(normal) if n)
+    dims = tuple(1 if i == axis else size for i in range(3)) if type(size) is int else tuple(size)
+    if len(dims) != 3 or any(type(n) is not int or not 1 <= n <= 50 for n in dims):
+        raise ValueError('Размер кисти по каждой оси: от 1 до 50')
+    return dims
+
+
+def brush_columns(cell, normal, size, shape='box'):
+    """Yield the face column and occupied depth indices of a box/ellipsoid."""
+    axis = next(i for i, n in enumerate(normal) if n)
+    dims = brush_dimensions(size, normal)
     u, v = (i for i in range(3) if i != axis)
-    start = -(size // 2)
-    for i in range(start, start + size):
-        for j in range(start, start + size):
+    for i in range(dims[u]):
+        for j in range(dims[v]):
             point = list(cell)
-            point[u] += i
-            point[v] += j
-            yield tuple(point)
+            point[u] += i - dims[u] // 2
+            point[v] += j - dims[v] // 2
+            if shape == 'sphere':
+                radial = ((2 * i + 1 - dims[u]) / dims[u]) ** 2 + ((2 * j + 1 - dims[v]) / dims[v]) ** 2
+                depths = tuple(k for k in range(dims[axis])
+                               if radial + ((2 * k + 1 - dims[axis]) / dims[axis]) ** 2 <= 1 + 1e-12)
+            else:
+                depths = range(dims[axis])
+            if depths:
+                yield tuple(point), depths
+
+
+def brush_cells(cell, normal, size, shape='box'):
+    """Source face positions for stroke deduplication."""
+    for point, _ in brush_columns(cell, normal, size, shape):
+        yield point
+
+
+def brush_bounds(cell, normal, size, pencil, anchor_partial=False):
+    """Logical bounds of the brush preview (before normalization)."""
+    dims = brush_dimensions(size, normal)
+    axis = next(i for i, n in enumerate(normal) if n)
+    low = [cell[i] - dims[i] // 2 for i in range(3)]
+    high = [low[i] + dims[i] for i in range(3)]
+    start = cell[axis] + normal[axis] if pencil and not anchor_partial else cell[axis]
+    end = start + (dims[axis] - 1) * normal[axis] * (1 if pencil else -1)
+    low[axis], high[axis] = min(start, end), max(start, end) + 1
+    return tuple(low), tuple(high)
 
 
 def _stack_height(voxels, cell, axis, positive):
@@ -133,14 +167,16 @@ def _stack_height(voxels, cell, axis, positive):
     return 4
 
 
-def apply_brush(voxels, cell, normal, tool, color, size=1, axis=2, skip=()):
-    """Edit a square stamp in one copy-on-write transaction.
+def apply_brush(voxels, cell, normal, tool, color, size=1, axis=2, skip=(), shape='box'):
+    """Stamp a logical box/ellipsoid in one copy-on-write transaction.
 
-    A partial slab can be thickened on its free face before continuing into
-    the neighboring logical cell. The brush doesn't replace occupied cells.
+    Pencil builds outward, paint and erase work inward from the hit face.
+    A one-layer stamp retains the original partial-voxel stacking behavior.
     """
-    if not 1 <= size <= 50:
-        raise ValueError('Размер кисти: от 1 до 50')
+    dims = brush_dimensions(size, normal)
+    face_axis = next(i for i, n in enumerate(normal) if n)
+    if shape not in ('box', 'sphere'):
+        raise ValueError('Неизвестная форма кисти')
     if cell not in voxels:
         return None, set()
     result = select_voxels(voxels, voxels)
@@ -152,35 +188,35 @@ def apply_brush(voxels, cell, normal, tool, color, size=1, axis=2, skip=()):
     stack = pencil and (normal == (0, 0, 1) and axis == 2 or
                         axis in (0, 1) and normal[axis] != 0)
     anchor_partial = stack and _stack_height(voxels, cell, axis, positive) < 4
-    for source in brush_cells(cell, normal, size):
+    for source, depths in brush_columns(cell, normal, dims, shape):
+        if not pencil:
+            for depth in depths:
+                target = tuple(p - n * depth for p, n in zip(source, normal))
+                if target in skip or target not in result:
+                    continue
+                touched.add(target)
+                if tool == 'erase':
+                    result.remove_cell(target)
+                    changed = True
+                elif result[target] != color.lower():
+                    result[target] = color.lower()
+                    changed = True
+            continue
+
         if source in skip:
             continue
         touched.add(source)
-        if not pencil:
-            if source not in result:
-                continue
-            if tool == 'erase':
-                result.remove_cell(source)
-                changed = True
-            elif result[source] != color.lower():
-                result[source] = color.lower()
-                changed = True
-            continue
-
         adjacent = tuple(p + n for p, n in zip(source, normal))
         target = source if stack and (
             source in voxels and _stack_height(voxels, source, axis, positive) < 4
             or source not in voxels and anchor_partial) else adjacent
-        if target in skip:
-            continue
-        if stack:
+        if dims[face_axis] == 1 and stack:
             remaining = quarters
             while remaining:
                 if target in skip:
                     break
                 old = _stack_height(result, target, axis, positive)
                 if old == 4:
-                    # Never jump through occupied cells to place a distant slab.
                     break
                 take = min(4 - old, remaining)
                 if target not in result:
@@ -190,11 +226,25 @@ def apply_brush(voxels, cell, normal, tool, color, size=1, axis=2, skip=()):
                 changed = True
                 remaining -= take
                 target = tuple(p + n for p, n in zip(target, normal))
-        elif target not in result:
-            result[target] = color.lower()
-            result.set_shape(target, axis, quarters, positive)
-            touched.add(target)
-            changed = True
+        else:
+            # Each logical layer of a volumetric brush gets the selected slab
+            # geometry. Existing voxels are never overwritten by the pencil.
+            for depth in depths:
+                dest = tuple(p + n * depth for p, n in zip(target, normal))
+                if dest in skip:
+                    continue
+                if dest in result:
+                    if stack and depth == 0:
+                        old = _stack_height(result, dest, axis, positive)
+                        if old < 4:
+                            result.set_shape(dest, axis, min(4, old + quarters), positive)
+                            touched.add(dest)
+                            changed = True
+                    continue
+                result[dest] = color.lower()
+                result.set_shape(dest, axis, quarters, positive)
+                touched.add(dest)
+                changed = True
     if not changed or not result:
         return None, touched
     return normalize_with_shift(result), touched

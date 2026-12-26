@@ -22,10 +22,11 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
-from .bounds import world_cells
+from .bounds import contains_box, world_cell_boxes
+from .object_transforms import object_scale, physical_size
 from .model import cell_bounds
+from .editor import brush_bounds
 from pixel_studio.core.localization import tr
-from pixel_studio.projects.bounds import contains
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -57,18 +58,20 @@ class RendererMixin:
                 return
             low = tuple(min(p[i] for p in self.selection) for i in range(3))
             high = tuple(max(p[i] for p in self.selection) + 1 for i in range(3))
-            center = tuple((low[i] + high[i] - self.size[i]) / 2 for i in range(3))
+            center = self.local_render_point(tuple((low[i] + high[i]) / 2 for i in range(3)))
         else:
             bounds = self.scene_selection_bounds()
             if bounds is None or not any(self.object_is_visible(i) for i in self.selected_scene_indices()):
                 return
             low, high = bounds
-            center = tuple((low[i]+high[i])/2-self.world_offset[i]-self.size[i]/2 for i in range(3))
+            center = tuple((low[i]+high[i])/2-self.world_offset[i]-self.physical_size[i]/2 for i in range(3))
         if not in_front((center,)):
             return
         start = tuple(v/quality for v in project(center))
         for axis, color, label in ((0, '#f05252', 'X'), (1, '#66c65b', 'Y'), (2, '#4b9dff', 'Z')):
-            point = tuple(center[i]+(1 if i == axis else 0) for i in range(3))
+            step = self.voxel_scale[axis] if self.is_edit_mode() else self.scene_move_step(axis) if tool == 'move' else 1
+            sample = min(step, max(0.0001, self.view_distance * .1))
+            point = tuple(center[i]+(sample if i == axis else 0) for i in range(3))
             if not in_front((point,)):
                 continue
             end = tuple(v/quality for v in project(point))
@@ -89,7 +92,7 @@ class RendererMixin:
                     self.canvas.create_oval(x-6, y-6, x+6, y+6, fill=VIEW_BG, outline=color, width=3, tags='move_axes')
             self.canvas.create_text(tip[0]+ux*12, tip[1]+uy*12, text=label,
                                     fill=color, font=('Segoe UI Semibold', 10), tags='move_axes')
-            self._move_axes.append((axis, start, tip, ux, uy, pixels))
+            self._move_axes.append((axis, start, tip, ux, uy, pixels * step / sample))
         self.canvas.tag_raise('move_axes')
 
     def begin_axis_drag(self, x, y):
@@ -112,7 +115,7 @@ class RendererMixin:
         scale = focal if ortho is None else ortho
         dx, dy = (x-cw/2-px)/scale, (y-ch/2-py)/scale
         screen = tuple(dx*right[i]+dy*down[i] for i in range(3))
-        origin = tuple(camera[i]+self.size[i]/2+self.world_offset[i] for i in range(3))
+        origin = tuple(camera[i]+self.physical_size[i]/2+self.world_offset[i] for i in range(3))
         if ortho is not None:
             origin = tuple(origin[i]+screen[i] for i in range(3))
         direction = tuple(-view[i]+(screen[i] if ortho is None else 0) for i in range(3))
@@ -120,14 +123,16 @@ class RendererMixin:
         for index, obj in enumerate(self.scene_objects):
             if not self.object_is_visible(index):
                 continue
-            local = tuple(origin[i]-obj['offset'][i] for i in range(3))
-            hit = pick_voxel(obj['voxels'], local, direction, obj['size'])
+            obj_scale = object_scale(obj)
+            local = tuple((origin[i] - obj['offset'][i]) / obj_scale[i] for i in range(3))
+            local_direction = tuple(direction[i] / obj_scale[i] for i in range(3))
+            hit = pick_voxel(obj['voxels'], local, local_direction, obj['size'])
             if hit:
                 cell, normal = hit
                 axis = next(i for i, value in enumerate(normal) if value)
                 low, high = cell_bounds(obj['voxels'], cell)
                 edge = high[axis] if normal[axis] > 0 else low[axis]
-                distance = (edge-local[axis])/direction[axis] if direction[axis] else float('inf')
+                distance = (edge-local[axis])/local_direction[axis] if local_direction[axis] else float('inf')
                 candidates.append((distance, index))
         return min(candidates)[1] if candidates else None
 
@@ -163,7 +168,7 @@ class RendererMixin:
         camera,right,down,view,focal,cw,ch,shown_layer,px,py,ortho_scale=self._render_camera
         if shown_layer!=self.layer.get():
             return None
-        origin=tuple(camera[i]+self.size[i]/2 for i in range(3))
+        origin=tuple(camera[i]+self.physical_size[i]/2 for i in range(3))
         scale = focal if ortho_scale is None else ortho_scale
         dx=(x-cw/2-px)/scale
         dy=(y-ch/2-py)/scale
@@ -174,7 +179,8 @@ class RendererMixin:
             origin=tuple(origin[i]+offset[i] for i in range(3))
             direction=tuple(-component for component in view)
         vox=self.voxels if shown_layer=='Все' else self.voxels.layer(int(shown_layer))
-        return pick_voxel(vox,origin,direction,self.size)
+        return pick_voxel(vox, tuple(o / s for o, s in zip(origin, self.voxel_scale)),
+                          tuple(d / s for d, s in zip(direction, self.voxel_scale)), self.size)
 
     def keyboard_hit(self):
         pointer=getattr(self,'pointer',None)
@@ -200,7 +206,7 @@ class RendererMixin:
                 q=[0,0,0]
                 p[axis]=q[axis]=k
                 p[other], q[other] = low[other], high[other]
-                points = [tuple(v[i] - self.world_offset[i] - self.size[i] / 2
+                points = [tuple(v[i] - self.world_offset[i] - self.physical_size[i] / 2
                                 for i in range(3)) for v in (p,q)]
                 if self._axis_view is None:
                     points = clip_segment_to_near_plane(*points, camera, view, near)
@@ -212,7 +218,7 @@ class RendererMixin:
         if bounds['mode'] != 'fixed':
             return
         low = tuple(origin - offset - size / 2 for origin, offset, size in
-                    zip(bounds['origin'], self.world_offset, self.size))
+                    zip(bounds['origin'], self.world_offset, self.physical_size))
         vertices = [tuple(low[axis] + (bounds['size'][axis] if mask & (1 << axis) else 0)
                           for axis in range(3)) for mask in range(8)]
         for index, vertex in enumerate(vertices):
@@ -287,17 +293,18 @@ class RendererMixin:
                 for x,y in ((a,b),(a+width,b),(a+width,b+height),(a,b+height)):
                     p=[0,0,0]
                     p[axis],p[u],p[v]=plane,x/su,y/sv
-                    corners.append((p[0]-w/2,p[1]-d/2,p[2]-h/2))
+                    corners.append(self.local_render_point(p))
                 center=tuple(sum(p[i] for p in corners)/4 for i in range(3))
                 faces.append((axis,sign,tuple(corners),center,fill))
         self.store_scene_object()
         for index, obj in enumerate(self.scene_objects):
             if index == self.active_object or not self.object_is_visible(index):
                 continue
-            offset = tuple(obj['offset'][i] - self.world_offset[i] for i in range(3))
+            offset = tuple(obj['offset'][i] - self.world_offset[i] - self.physical_size[i] / 2 for i in range(3))
+            obj_scale = object_scale(obj)
             for normal, points, color in surface_faces(obj['voxels']):
                 axis = next(i for i, value in enumerate(normal) if value)
-                corners = tuple(tuple(p[i] + offset[i] - self.size[i] / 2
+                corners = tuple(tuple(p[i] * obj_scale[i] + offset[i]
                                       for i in range(3)) for p in points)
                 center = tuple(sum(p[i] for p in corners) / 4 for i in range(3))
                 shade = 0.98 if axis == 2 else 0.78 if axis == 0 else 0.60
@@ -307,6 +314,33 @@ class RendererMixin:
         self._face_layer=layer
         self._voxel_count=len(vox)
         return faces
+
+    def draw_brush_preview(self, image, project, in_front, low, high, shape):
+        painter = ImageDraw.Draw(image)
+        if shape == 'sphere':
+            center = tuple((a + b) / 2 for a, b in zip(low, high))
+            radius = tuple((b - a) / 2 for a, b in zip(low, high))
+            for axis in range(3):
+                u, v = (i for i in range(3) if i != axis)
+                points = []
+                for i in range(33):
+                    angle = i * math.tau / 32
+                    point = list(center)
+                    point[u] += radius[u] * math.cos(angle)
+                    point[v] += radius[v] * math.sin(angle)
+                    points.append(self.local_render_point(point))
+                for start, end in zip(points, points[1:]):
+                    if in_front((start, end)):
+                        painter.line([project(start), project(end)], fill='#ffe16b', width=2)
+        else:
+            corners = [self.local_render_point(tuple(high[i] if mask & (1 << i) else low[i]
+                                                     for i in range(3))) for mask in range(8)]
+            for index in range(8):
+                for bit in (1, 2, 4):
+                    other = index ^ bit
+                    if index < other and in_front((corners[index], corners[other])):
+                        painter.line([project(corners[index]), project(corners[other])],
+                                     fill='#ffe16b', width=2)
 
     def draw(self):
         if self._pending_draw is not None:
@@ -323,7 +357,7 @@ class RendererMixin:
         vx,vy,vz=b*t,a*t,s
         distance = self.view_distance
         focal = min(cw, ch) * 1.18 * max(1.0, self.zoom)
-        center_offset=tuple(self.target[i]-self.size[i]/2 for i in range(3))
+        center_offset=tuple(self.target[i]-self.physical_size[i]/2 for i in range(3))
         camera=tuple(center_offset[i]+(vx,vy,vz)[i]*distance for i in range(3))
         right, down, view = (a,-b,0), (s*b,s*a,-t), (vx,vy,vz)
         ortho_scale = focal/distance if self._axis_view is not None else None
@@ -373,8 +407,8 @@ class RendererMixin:
             if selected not in self.voxels or (self.layer.get()!='Все' and selected[2]!=int(self.layer.get())):
                 continue
             low, high = cell_bounds(self.voxels, selected)
-            vertices = [tuple((high[a] if corner[a] else low[a]) - self.size[a] / 2
-                              for a in range(3))
+            vertices = [self.local_render_point(tuple(high[a] if corner[a] else low[a]
+                              for a in range(3)))
                         for corner in product((0, 1), repeat=3)]
             for i in range(8):
                 for bit in (1,2,4):
@@ -393,7 +427,7 @@ class RendererMixin:
                     size,stamp=self.template_voxels
                     ghost=template_placement(cell,normal,size,stamp)
                     inside = self.canvas_bounds['mode'] == 'dynamic' or all(
-                        contains(self.canvas_bounds, point) for point in world_cells(ghost, self.world_offset))
+                        contains_box(self.canvas_bounds, box) for box in world_cell_boxes(ghost, self.world_offset, self.voxel_scale))
                     valid = inside and placement_valid(self.voxels, ghost)
                     self._ghost_cache = (cache_key, valid, inside, list(surface_faces(ghost)))
                 _, valid, inside, ghost_faces = self._ghost_cache
@@ -401,7 +435,7 @@ class RendererMixin:
                 brush=ImageDraw.Draw(overlay)
                 items=[]
                 for n,pts,color in ghost_faces:
-                    points=tuple(tuple(p[i]-self.size[i]/2 for i in range(3)) for p in pts)
+                    points=tuple(self.local_render_point(p) for p in pts)
                     center=tuple(sum(p[i] for p in points)/4 for i in range(3))
                     if sum(n[i]*toward_camera(i, center) for i in range(3))<=1e-8 or not in_front(points):
                         continue
@@ -417,8 +451,8 @@ class RendererMixin:
                     hint = ' | Шаблон: ' + ('ЛКМ — установить' if valid else 'пересечение или превышение размера')
             else:
                 low, high = cell_bounds(self.voxels, cell)
-                vertices = [tuple((high[a] if corner[a] else low[a]) - self.size[a] / 2
-                                  for a in range(3))
+                vertices = [self.local_render_point(tuple(high[a] if corner[a] else low[a]
+                                  for a in range(3)))
                             for corner in product((0, 1), repeat=3)]
                 if in_front(vertices):
                     overlay=image.copy()
@@ -431,21 +465,16 @@ class RendererMixin:
                     image=Image.blend(image,overlay,0.35)
                 if tool in ('1', '0.75', '0.5', '0.25', 'paint', 'erase'):
                     brush_size = self.current_brush_size(tool)
-                    if brush_size > 1:
-                        start = -(brush_size // 2)
+                    if brush_size != (1, 1, 1):
+                        pencil = tool not in ('paint', 'erase')
                         axis = next(i for i, n in enumerate(normal) if n)
-                        u, v = (i for i in range(3) if i != axis)
-                        corners = []
-                        plane = high[axis] if normal[axis] > 0 else low[axis]
-                        for du, dv in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                            point = list(cell)
-                            point[axis] = plane
-                            point[u] += start + du * brush_size
-                            point[v] += start + dv * brush_size
-                            corners.append(tuple(point[a] - self.size[a] / 2 for a in range(3)))
-                        if in_front(corners):
-                            outline = [project(p) for p in corners]
-                            ImageDraw.Draw(image).line([*outline, outline[0]], fill='#ffe16b', width=2)
+                        shape = self.current_brush_shape(tool)
+                        partial = (pencil and axis == self.pencil_axis and
+                                   high[axis] - low[axis] < 1 and
+                                   (normal[axis] > 0 and high[axis] < cell[axis] + 1 or
+                                    normal[axis] < 0 and low[axis] > cell[axis]))
+                        brush_low, brush_high = brush_bounds(cell, normal, brush_size, pencil, partial)
+                        self.draw_brush_preview(image, project, in_front, brush_low, brush_high, shape)
 
         if self.selection_preview is not None:
             (_, transformed, shift), cells = self.selection_preview
@@ -456,7 +485,7 @@ class RendererMixin:
             brush = ImageDraw.Draw(overlay)
             faces = []
             for normal, corners, color in surface_faces(ghost):
-                points = tuple(tuple(p[i] + shift[i] - self.size[i] / 2 for i in range(3))
+                points = tuple(self.local_render_point(tuple(p[i] + shift[i] for i in range(3)))
                                for p in corners)
                 center = tuple(sum(p[i] for p in points) / 4 for i in range(3))
                 if (sum(normal[i] * toward_camera(i, center) for i in range(3)) <= 1e-8
@@ -494,8 +523,8 @@ class RendererMixin:
                 if not self.object_is_visible(index):
                     continue
                 obj = self.scene_objects[index]
-                low = tuple(obj['offset'][i] - self.world_offset[i] - self.size[i]/2 for i in range(3))
-                high = tuple(low[i] + obj['size'][i] for i in range(3))
+                low = tuple(obj['offset'][i] - self.world_offset[i] - self.physical_size[i]/2 for i in range(3))
+                high = tuple(low[i] + physical_size(obj)[i] for i in range(3))
                 for axis in range(3):
                     other = [i for i in range(3) if i != axis]
                     for a, b in product((0, 1), repeat=2):
@@ -516,7 +545,10 @@ class RendererMixin:
         self.zoom_percent.set(f'{self.zoom:.0%}')
         selected_count = (f'Выделено: {len(self.selection)}' if self.is_edit_mode()
                           else f'Объектов выделено: {len(self.selected_scene_indices())}')
-        self.status.set(f'{w} × {d} × {h}   │   Вокселей: {self._voxel_count}   │   '
+        dimensions = f'{w} × {d} × {h}'
+        if self.voxel_scale != (1, 1, 1):
+            dimensions += ' → ' + ' × '.join(f'{n:.4g}' for n in self.physical_size)
+        self.status.set(f'{dimensions}   │   Вокселей: {self._voxel_count}   │   '
                         f'{selected_count}   │   ЛКМ: инструмент   │   '
                         'СКМ: перемещение   │   ПКМ: вращение   │   Колесо: масштаб' + hint)
 

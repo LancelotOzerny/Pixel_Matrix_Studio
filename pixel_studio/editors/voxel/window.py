@@ -84,7 +84,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.tool_buttons = {}
         self.pencil_height = '1'
         self.pencil_axis = 2
-        self.brush_sizes = {'pencil': 1, 'erase': 1, 'paint': 1}
+        self.brush_sizes = {tool: (1, 1, 1) for tool in ('pencil', 'erase', 'paint')}
+        self.brush_shapes = {tool: 'box' for tool in self.brush_sizes}
         self._axis_view = None
         self.selected_cell = None
         self.selection=set()
@@ -198,6 +199,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.stroke_active=False
         self._stroke_recorded=False
         self.world_offset=(0,0,0)
+        self.voxel_scale = (1, 1, 1)
         self.select_edit_tool('1')
         self.set_text(EXAMPLE)
         self.update_scene_mode_tools()

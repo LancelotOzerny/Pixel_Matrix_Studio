@@ -32,6 +32,48 @@ class BrushTests(unittest.TestCase):
                 self.assertTrue(all(p[axis] == normal[axis] for p in positions if p != (0, 0, 0)))
                 self.assertEqual(positions[(0, 0, 0)], '#112233')
 
+    def test_volume_stamp_dimensions_on_every_face(self):
+        for normal in ((0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0),
+                       (0, 1, 0), (0, -1, 0)):
+            with self.subTest(normal=normal):
+                result, _ = apply_brush(cube(), (0, 0, 0), normal, '1', '#ffffff', (3, 4, 5))
+                positions = [p for p, color in world(result).items() if color == '#ffffff']
+                self.assertEqual(len(positions), 60)
+                self.assertEqual(tuple(max(p[i] for p in positions) - min(p[i] for p in positions) + 1
+                                       for i in range(3)), (3, 4, 5))
+                axis = next(i for i, n in enumerate(normal) if n)
+                self.assertTrue(all(p[axis] * normal[axis] > 0 for p in positions))
+
+    def test_sphere_and_ellipsoid_brush(self):
+        for dims in ((5, 5, 5), (3, 5, 7), (1, 1, 1)):
+            for normal in ((0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
+                with self.subTest(dims=dims, normal=normal):
+                    result, _ = apply_brush(cube(), (0, 0, 0), normal, '1', '#ffffff', dims, shape='sphere')
+                    cells = {p for p, color in world(result).items() if color == '#ffffff'}
+                    axis = next(i for i, n in enumerate(normal) if n)
+                    center = tuple(normal[i] * (dims[i] + 1) / 2 if i == axis else
+                                   (dims[i] - 1) / 2 - dims[i] // 2 for i in range(3))
+                    self.assertTrue(all(sum(((p[i] - center[i]) / (dims[i] / 2)) ** 2 for i in range(3)) <= 1 + 1e-12
+                                        for p in cells))
+                    self.assertEqual(tuple(max(p[i] for p in cells) - min(p[i] for p in cells) + 1 for i in range(3)), dims)
+                    if dims == (5, 5, 5):
+                        self.assertEqual(len(cells), 81)
+
+    def test_volume_paint_and_erase_inward(self):
+        voxels = VoxelMap()
+        for z in range(5):
+            for y in range(5):
+                for x in range(5):
+                    voxels[x, y, z] = '#112233'
+        result, _ = apply_brush(voxels, (2, 2, 4), (0, 0, 1), 'paint', '#ffffff',
+                                (3, 3, 3), shape='sphere')
+        self.assertEqual(len(result[1]), 125)
+        self.assertEqual(sum(color == '#ffffff' for color in result[1].values()), 19)
+        result, _ = apply_brush(result[1], (2, 2, 4), (0, 0, 1), 'erase', '#ffffff',
+                                (3, 3, 3), shape='sphere')
+        self.assertEqual(len(result[1]), 106)
+        self.assertTrue(all(color == '#112233' for color in result[1].values()))
+
     def test_maximum_brush_and_no_repeated_stamp(self):
         result, touched = apply_brush(cube(), (0, 0, 0), (0, 0, 1), '0.5', '#ffffff', 50)
         size, voxels, shift = result

@@ -24,8 +24,7 @@ from types import SimpleNamespace
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 from pixel_studio.core.localization import tr
-from pixel_studio.projects.bounds import contains
-from .bounds import world_cells
+from .bounds import contains_box, world_cell_boxes
 from .model import cell_bounds
 from .transforms import extrude_selection, move_selection, paste_near_selection
 
@@ -84,7 +83,7 @@ class SelectionMixin:
                 continue
             low, high = cell_bounds(self.voxels, cell)
             center = tuple((a + b) / 2 for a, b in zip(low, high))
-            rel=tuple(center[i]-self.size[i]/2-camera[i] for i in range(3))
+            rel=tuple(p - c for p, c in zip(self.local_render_point(center), camera))
             depth=-sum(rel[i]*view[i] for i in range(3))
             if depth<=.01:
                 continue
@@ -122,7 +121,7 @@ class SelectionMixin:
 
     def _selection_fits(self, cells):
         return self.canvas_bounds['mode'] == 'dynamic' or all(
-            contains(self.canvas_bounds, point) for point in world_cells(cells, self.world_offset))
+            contains_box(self.canvas_bounds, box) for box in world_cell_boxes(cells, self.world_offset, self.voxel_scale))
 
     def paste_voxel(self):
         clipboard = self.parent.voxel_clipboard

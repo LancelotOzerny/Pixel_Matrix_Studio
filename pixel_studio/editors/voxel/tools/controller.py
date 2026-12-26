@@ -21,7 +21,8 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
-from ..bounds import world_cells
+from ..bounds import world_cell_boxes
+from ..object_transforms import world_point
 from ..editor import apply_brush, brush_cells
 from ..ui.tool_options import PENCIL_TOOLS
 
@@ -92,7 +93,7 @@ class ToolsMixin:
             if not self.is_edit_mode() and not e.state & 4:
                 moves = {'left': (-1, 0, 0), 'right': (1, 0, 0), 'up': (0, 1, 0), 'down': (0, -1, 0), 'prior': (0, 0, 1), 'next': (0, 0, -1)}
                 if key in moves:
-                    self.move_scene_selection(moves[key])
+                    self.move_scene_selection(tuple(n * self.scene_move_step(i) for i, n in enumerate(moves[key])))
                 elif key in ('g', 'r', 's'):
                     self.select_object_tool({'g': 'move', 'r': 'rotate', 's': 'scale'}[key])
                 elif key == 'escape':
@@ -166,7 +167,7 @@ class ToolsMixin:
                     return
                 total = round(((e.x-x)*ux + (e.y-y)*uy) / pixels)
                 if total != applied:
-                    delta = tuple(total-applied if i == axis else 0 for i in range(3))
+                    delta = tuple((total-applied)*self.scene_move_step(axis) if i == axis else 0 for i in range(3))
                     if self.move_scene_selection(delta):
                         self.object_drag = (axis, x, y, ux, uy, pixels, total)
             return
@@ -193,11 +194,9 @@ class ToolsMixin:
                     if self.object_tool == 'rotate':
                         self.rotate_scene_selection(axis, 1 if distance > 0 else -1)
                     else:
-                        extent = self.scene_selection_bounds()
-                        if extent is not None:
-                            length = extent[1][axis] - extent[0][axis]
-                            target = max(1, length + round(distance / pixels))
-                            self.scale_scene_selection(tuple(target / length if i == axis else 1 for i in range(3)))
+                        # Exponential dragging works even for objects smaller than one world unit.
+                        factor = 2 ** max(-6.64, min(3.32, distance / 76))
+                        self.scale_scene_selection(tuple(factor if i == axis else 1 for i in range(3)))
             return
         if self.selection_drag is not None:
             self.finish_selection_drag(e.x, e.y)
@@ -217,13 +216,25 @@ class ToolsMixin:
 
     def current_brush_size(self, tool=None):
         tool = self.edit_tool.get() if tool is None else tool
-        return self.brush_sizes.get('pencil' if tool in PENCIL_TOOLS else tool, 1)
+        return self.brush_sizes.get('pencil' if tool in PENCIL_TOOLS else tool, (1, 1, 1))
 
     def set_brush_size(self, size):
         tool = self.edit_tool.get()
         tool = 'pencil' if tool in PENCIL_TOOLS else tool
-        if tool in self.brush_sizes and 1 <= size <= 50:
-            self.brush_sizes[tool] = size
+        if tool in self.brush_sizes and len(size) == 3 and all(type(n) is int and 1 <= n <= 50 for n in size):
+            self.brush_sizes[tool] = tuple(size)
+            self.schedule_draw()
+
+    def current_brush_shape(self, tool=None):
+        tool = self.edit_tool.get() if tool is None else tool
+        return self.brush_shapes.get('pencil' if tool in PENCIL_TOOLS else tool, 'box')
+
+    def choose_brush_shape(self, shape):
+        tool = self.edit_tool.get()
+        tool = 'pencil' if tool in PENCIL_TOOLS else tool
+        if tool in self.brush_shapes and shape in ('box', 'sphere'):
+            self.brush_shapes[tool] = shape
+            self.tool_options.refresh()
             self.schedule_draw()
 
     def choose_pencil_axis(self, axis):
@@ -318,17 +329,19 @@ class ToolsMixin:
     def apply_at(self, hit, tool, color):
         cell, normal = hit
         offset = self.world_offset
-        skip = {tuple(p[i] - offset[i] for i in range(3)) for p in self.stroke_seen} if self.stroke_active else set()
+        skip = {tuple(round((p[i] - offset[i]) / self.voxel_scale[i]) for i in range(3))
+                for p in self.stroke_seen} if self.stroke_active else set()
         size = self.current_brush_size(tool)
-        world = tuple(p + n for p, n in zip(cell, offset))
+        shape = self.current_brush_shape(tool)
+        world = world_point(cell, offset, self.voxel_scale)
         # Wide stamps must process newly reached edge cells even when their
         # centers overlap the previous stamp. For pencil strokes, do not
         # build another layer on a voxel that the same stroke just created.
-        if cell in skip and (size == 1 or tool in PENCIL_TOOLS and world not in self.stroke_sources):
+        if cell in skip and (size == (1, 1, 1) or tool in PENCIL_TOOLS and world not in self.stroke_sources):
             return
         try:
             result, touched = apply_brush(self.voxels, cell, normal, tool, color,
-                                          size, self.pencil_axis, skip)
+                                          size, self.pencil_axis, skip, shape)
         except ValueError as exc:
             self.status.set(str(exc))
             return
@@ -337,9 +350,9 @@ class ToolsMixin:
                 self.status.set('Нельзя удалить последний воксель объекта')
             return
         if self.commit_edit(result) and self.stroke_active:
-            self.stroke_seen.update(tuple(p[i] + offset[i] for i in range(3)) for p in touched)
-            self.stroke_sources.update(tuple(p[i] + offset[i] for i in range(3))
-                                       for p in brush_cells(cell, normal, size) if p in touched)
+            self.stroke_seen.update(world_point(p, offset, self.voxel_scale) for p in touched)
+            self.stroke_sources.update(world_point(p, offset, self.voxel_scale)
+                                       for p in brush_cells(cell, normal, size, shape) if p in touched)
 
     def commit_edit(self, result, selected=None):
         if not self.is_edit_mode():
@@ -351,8 +364,8 @@ class ToolsMixin:
             self.status.set('Нельзя удалить последний воксель объекта')
             return
         size, voxels, shift = result
-        offset = tuple(start + delta for start, delta in zip(self.world_offset, shift))
-        bounds = self.bounds_after_edit(world_cells(voxels, offset))
+        offset = world_point(shift, self.world_offset, self.voxel_scale)
+        bounds = self.bounds_after_edit(world_cell_boxes(voxels, offset, self.voxel_scale))
         if bounds is None:
             return
         if not self.stroke_active or not self._stroke_recorded:
@@ -360,7 +373,7 @@ class ToolsMixin:
             self._stroke_recorded = self.stroke_active
         self.size, self.voxels, self.world_offset = size, voxels, offset
         self.canvas_bounds = bounds
-        self.target=tuple(self.target[i]-shift[i] for i in range(3))
+        self.target=tuple(self.target[i]-shift[i]*self.voxel_scale[i] for i in range(3))
         # Transform coordinates were calculated before normalizing the object.
         self.selection = ({tuple(p[i] - shift[i] for i in range(3)) for p in selected}
                           if selected is not None else set())

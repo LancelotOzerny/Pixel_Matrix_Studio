@@ -195,18 +195,18 @@ def _slab_surface_faces(voxels):
 
 
 def export_obj(path, voxels):
+    export_obj_faces(path, surface_faces(voxels))
+
+
+def export_obj_faces(path, geometry):
     path = Path(path)
     mtl = path.with_suffix('.mtl')
-    colors = sorted(set(voxels.values()))
-    names = {c: 'c'+c[1:] for c in colors}
-    materials = []
-    for c in colors:
-        rgb = [int(c[i:i+2],16)/255 for i in (1,3,5)]
-        materials.append('newmtl '+names[c]+'\nKd '+' '.join(f'{v:.6f}' for v in rgb)+'\n')
     lines = ['mtllib '+mtl.name]
     indices = {}
     faces = []
-    for _, corners, color in surface_faces(voxels):
+    colors = set()
+    for _, corners, color in geometry:
+        colors.add(color)
         face = []
         for vertex in corners:
             if vertex not in indices:
@@ -215,6 +215,11 @@ def export_obj(path, voxels):
                 lines.append(f'v {x} {z} {-y}')
             face.append(indices[vertex])
         faces.append((color,face))
+    names = {c: 'c'+c[1:] for c in colors}
+    materials = []
+    for c in sorted(colors):
+        rgb = [int(c[i:i+2],16)/255 for i in (1,3,5)]
+        materials.append('newmtl '+names[c]+'\nKd '+' '.join(f'{v:.6f}' for v in rgb)+'\n')
     last = None
     for color,face in faces:
         if color != last:

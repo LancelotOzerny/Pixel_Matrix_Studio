@@ -50,20 +50,35 @@ class VoxelToolOptions(ttk.Frame):
         self._layout_job = None
         self._syncing = False
         self.title = ttk.Label(self, style='CardTitle.TLabel')
-        self.brush_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
-        ttk.Label(self.brush_group, text=tr('voxel_tools.brush_size'),
-                  style='Card.TLabel').pack(side='left', padx=(0, 5))
-        self.brush_value = tk.StringVar(master=self, value='1')
+        self.brush_groups = []
+        self.brush_values = []
+        self.brush_inputs = []
         validation = (self.register(self._valid_brush_input), '%P')
-        self.brush_input = ttk.Spinbox(self.brush_group, from_=1, to=50, width=3,
-                                       textvariable=self.brush_value, validate='key',
-                                       validatecommand=validation)
-        self.brush_input.pack(side='left')
-        self.brush_input.bind('<Return>', self._finish_brush)
-        self.brush_input.bind('<FocusOut>', self._finish_brush)
-        self.brush_suffix = ttk.Label(self.brush_group, style='Card.TLabel', width=4)
-        self.brush_suffix.pack(side='left', padx=(3, 0))
-        self.brush_value.trace_add('write', self._brush_changed)
+        for axis, label in enumerate('XYZ'):
+            group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+            if axis == 0:
+                ttk.Label(group, text=tr('voxel_tools.brush_size'),
+                          style='Card.TLabel').pack(side='left', padx=(0, 4))
+            ttk.Label(group, text=label, style='Card.TLabel').pack(side='left', padx=(0, 3))
+            value = tk.StringVar(master=self, value='1')
+            field = ttk.Spinbox(group, from_=1, to=50, width=3, textvariable=value,
+                                validate='key', validatecommand=validation)
+            field.pack(side='left')
+            field.bind('<Return>', lambda e, a=axis: self._finish_brush(a, e))
+            field.bind('<FocusOut>', lambda e, a=axis: self._finish_brush(a, e))
+            self.brush_groups.append(group)
+            self.brush_values.append(value)
+            self.brush_inputs.append(field)
+            value.trace_add('write', lambda *_args, a=axis: self._brush_changed(a))
+        self.brush_shape_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        self.brush_shape_buttons = {}
+        for shape, label in (('box', '□'), ('sphere', '○')):
+            button = ttk.Button(self.brush_shape_group, text=label, width=2,
+                                style='ToolOption.TButton',
+                                command=lambda form=shape: editor.choose_brush_shape(form))
+            button.pack(side='left', padx=(0, 3))
+            self.brush_shape_buttons[shape] = button
+            Tooltip(button, tr('voxel_tools.brush_' + shape))
 
         self.orientation_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
         ttk.Label(self.orientation_group, text=tr('voxel_tools.slab_orientation'),
@@ -114,6 +129,7 @@ class VoxelToolOptions(ttk.Frame):
         scale_input = ttk.Spinbox(self.scale_group, from_=1, to=1000, increment=25, width=5, textvariable=self.scale_value)
         scale_input.pack(side='left')
         scale_input.bind('<Return>', self._apply_scale)
+        Tooltip(scale_input, tr('voxel_tools.scale_relative'))
         ttk.Label(self.scale_group, text='%', style='Card.TLabel').pack(side='left', padx=(3, 5))
         ttk.Button(self.scale_group, style='ToolOption.TButton', text=tr('voxel_tools.apply_scale'),
                    command=self._apply_scale).pack(side='left')
@@ -141,16 +157,17 @@ class VoxelToolOptions(ttk.Frame):
     def _valid_brush_input(value):
         return value == '' or value.isascii() and value.isdigit() and len(value) <= 2 and int(value) <= 50
 
-    def _brush_changed(self, *_):
+    def _brush_changed(self, axis):
         if self._syncing:
             return
-        raw = self.brush_value.get()
+        raw = self.brush_values[axis].get()
         if raw.isascii() and raw.isdigit() and 1 <= int(raw) <= 50:
-            self.editor.set_brush_size(int(raw))
-            self.brush_suffix.configure(text=f'× {int(raw)}')
+            size = list(self.editor.current_brush_size())
+            size[axis] = int(raw)
+            self.editor.set_brush_size(size)
 
-    def _finish_brush(self, event=None):
-        self.brush_value.set(str(self.editor.current_brush_size()))
+    def _finish_brush(self, axis, event=None):
+        self.brush_values[axis].set(str(self.editor.current_brush_size()[axis]))
         if event is not None and event.keysym == 'Return':
             self.editor.canvas.focus_set()
             return 'break'
@@ -183,10 +200,12 @@ class VoxelToolOptions(ttk.Frame):
         if active in ('pencil', 'erase', 'paint'):
             self._syncing = True
             size = self.editor.current_brush_size(tool)
-            self.brush_value.set(str(size))
-            self.brush_suffix.configure(text=f'× {size}')
+            for value, dimension in zip(self.brush_values, size):
+                value.set(str(dimension))
             self._syncing = False
-            groups.append(self.brush_group)
+            for shape, button in self.brush_shape_buttons.items():
+                self._selected(button, shape == self.editor.current_brush_shape(tool))
+            groups.extend((*self.brush_groups, self.brush_shape_group))
             if active == 'pencil':
                 self._refresh_icons()
                 for axis, button in self.axis_buttons.items():

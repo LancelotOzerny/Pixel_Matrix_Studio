@@ -109,8 +109,8 @@ class CameraMixin:
                                 in zip(bounds['origin'], bounds['size'], self.world_offset))
             size = bounds['size']
         else:
-            self.target = tuple(n / 2 for n in self.size)
-            size = self.size
+            self.target = tuple(n / 2 for n in self.physical_size)
+            size = self.physical_size
         self.camera_distance = self._framing_distance(size)
         self.schedule_draw()
 

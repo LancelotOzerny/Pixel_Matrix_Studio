@@ -193,19 +193,20 @@ class EditorUITests(unittest.TestCase):
         options = voxel.tool_options
         self.assertTrue(options.winfo_manager())
         self.assertEqual(voxel.edit_tool.get(), '1')
-        options.brush_value.set('3')
+        options.brush_values[0].set('3')
+        options.brush_values[1].set('3')
         options.axis_buttons[0].invoke()
         options.shape_buttons['0.5'].invoke()
-        self.assertEqual(voxel.current_brush_size(), 3)
+        self.assertEqual(voxel.current_brush_size(), (3, 3, 1))
         voxel.apply_at(((0, 0, 0), (0, 0, 1)), voxel.edit_tool.get(), '#ff0000')
         self.assertEqual(len(voxel.voxels.slabs), 9)
         self.assertTrue(all(shape == (0, 2, False) for shape in voxel.voxels.slabs.values()))
         self.assertEqual(len(voxel.undo_stack), 1)
         voxel.select_edit_tool('erase')
-        self.assertEqual(voxel.current_brush_size(), 1)
-        options.brush_value.set('4')
+        self.assertEqual(voxel.current_brush_size(), (1, 1, 1))
+        options.brush_values[2].set('4')
         voxel.select_edit_tool('0.5')
-        self.assertEqual(voxel.current_brush_size(), 3)
+        self.assertEqual(voxel.current_brush_size(), (3, 3, 1))
         self.assertEqual(voxel.pencil_axis, 0)
         voxel.select_edit_tool('select')
         options.selection_buttons['area'].invoke()
@@ -237,7 +238,7 @@ class EditorUITests(unittest.TestCase):
         if not voxel.is_edit_mode():
             voxel.toggle_scene_mode()
         voxel.choose_height('1')
-        voxel.set_brush_size(3)
+        voxel.set_brush_size((3, 3, 1))
         voxel.stroke_active = True
         voxel.apply_at(((1, 1, 0), (0, 0, 1)), '1', '#ffffff')
         voxel.apply_at(((2, 1, 0), (0, 0, 1)), '1', '#ffffff')
@@ -357,14 +358,108 @@ class EditorUITests(unittest.TestCase):
         voxel.tool_options.scale_value.set('200')
         voxel.tool_options.scale_axis.set('XYZ')
         voxel.tool_options._apply_scale()
-        self.assertEqual(voxel.scene_objects[0]['size'], (2, 2, 4))
-        self.assertEqual(voxel.scene_objects[1]['size'], (2, 2, 2))
+        self.assertEqual(voxel.scene_objects[0]['size'], (1, 1, 2))
+        self.assertEqual(voxel.scene_objects[1]['size'], (1, 1, 1))
+        self.assertEqual(voxel.scene_objects[0]['scale'], (2, 2, 2))
+        self.assertEqual(voxel.scene_objects[1]['scale'], (2, 2, 2))
         self.assertEqual(voxel.selected_objects, {0, 1})
         voxel.history()
         self.assertEqual(voxel.scene_objects[0]['size'], (1, 1, 2))
         voxel.history()
         self.assertEqual(voxel.scene_objects[0]['size'], (2, 1, 1))
         self.assertEqual(voxel.selected_objects, {0, 1})
+        self.assertFalse(self.errors)
+
+    def test_nondestructive_scaling_edit_pick_export_save_and_undo(self):
+        from pixel_studio.voxel import parse_voxels
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        voxel.set_text({'mode': 'voxel', 'size': [2, 1, 1],
+                        'palette': {'1': '#112233', '2': '#445566'},
+                        'heights': {'2': .5}, 'layers': [{'z': 0, 'pixels': ['12']}]})
+        if voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        original = voxel.voxels
+        self.assertTrue(voxel.scale_scene_selection((.5, .5, .5)))
+        self.assertIs(voxel.voxels, original)
+        self.assertEqual(voxel.size, (2, 1, 1))
+        self.assertEqual(voxel.physical_size, (1, .5, .5))
+        self.assertEqual(voxel.scene_objects[0]['scale'], (.5, .5, .5))
+        self.assertEqual(voxel.scene_selection_bounds(), ((0, 0, 0), (1, .5, .5)))
+        self.assertTrue(voxel.scale_scene_selection((2, 2, 2)))
+        self.assertIs(voxel.voxels, original)
+        self.assertEqual(voxel.physical_size, (2, 1, 1))
+        voxel.history()
+        self.assertIs(voxel.voxels, original)
+        self.assertEqual(voxel.physical_size, (1, .5, .5))
+
+        # In orthographic top view, the scaled half-voxel is still individually selectable.
+        voxel.focus_scene_selection(immediate=True)
+        voxel.set_axis_view(2, 1)
+        voxel.draw()
+        camera,right,down,view,focal,cw,ch,layer,px,py,ortho=voxel._render_camera
+        def screen(cell):
+            p = voxel.local_render_point(cell)
+            rel = tuple(p[i]-camera[i] for i in range(3))
+            return (cw/2+px+ortho*sum(rel[i]*right[i] for i in range(3)),
+                    ch/2+py+ortho*sum(rel[i]*down[i] for i in range(3)))
+        hit = voxel.hit_at(*screen((1.5, .5, .25)))
+        self.assertEqual(hit, ((1, 0, 0), (0, 0, 1)))
+        self.assertEqual(voxel.pick_scene_object(*screen((1.5, .5, .25))), 0)
+        voxel.toggle_scene_mode()
+        voxel.apply_at(((0, 0, 0), (-1, 0, 0)), '1', '#ffffff')
+        self.assertEqual(voxel.world_offset, (-.5, 0, 0))
+        self.assertEqual(voxel.size, (3, 1, 1))
+        self.assertEqual(voxel.voxel_scale, (.5, .5, .5))
+        self.assertEqual(len(voxel.voxels), 3)
+        voxel.toggle_scene_mode()
+        voxel.path = self.path.with_name('scaled.json')
+        self.assertTrue(voxel.save())
+        payload = json.loads(voxel.path.read_text())
+        self.assertEqual(payload['scene_objects'][0]['scale'], [.5, .5, .5])
+        voxel.set_text(payload)
+        self.assertEqual(voxel.world_offset, (-.5, 0, 0))
+        self.assertEqual(voxel.voxel_scale, (.5, .5, .5))
+        self.assertEqual(len(voxel.voxels), 3)
+        for suffix in ('.json', '.obj'):
+            path = self.path.with_name('scaled_export' + suffix)
+            with patch('pixel_studio.editors.voxel.project.filedialog.asksaveasfilename', return_value=str(path)):
+                self.assertTrue(voxel.export_scene_selection())
+            if suffix == '.json':
+                exported = json.loads(path.read_text())
+                self.assertEqual(exported['scene_objects'][0]['scale'], [.5, .5, .5])
+                self.assertEqual(len(parse_voxels(exported['scene_objects'][0]['model'])[1]), 3)
+            else:
+                vertices = [tuple(map(float, line.split()[1:])) for line in path.read_text().splitlines() if line.startswith('v ')]
+                self.assertAlmostEqual(max(p[0] for p in vertices)-min(p[0] for p in vertices), 1.5)
+                self.assertAlmostEqual(max(p[1] for p in vertices)-min(p[1] for p in vertices), .5)
+        self.assertFalse(self.errors)
+
+    def test_voxel_spherical_brush_ui_and_tool_specific_xyz(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        options = voxel.tool_options
+        for field in options.brush_values:
+            field.set('5')
+        options.brush_shape_buttons['sphere'].invoke()
+        self.assertEqual(voxel.current_brush_size(), (5, 5, 5))
+        self.assertEqual(voxel.current_brush_shape(), 'sphere')
+        voxel.apply_at(((0, 0, 0), (0, 0, 1)), '1', '#ffffff')
+        self.assertEqual(len(voxel.voxels), 82)
+        self.assertEqual(len(voxel.undo_stack), 1)
+        voxel.select_edit_tool('erase')
+        self.assertEqual(voxel.current_brush_size(), (1, 1, 1))
+        self.assertEqual(voxel.current_brush_shape(), 'box')
+        options.brush_values[1].set('4')
+        voxel.select_edit_tool('1')
+        self.assertEqual(voxel.current_brush_size(), (5, 5, 5))
+        self.assertEqual(voxel.current_brush_shape(), 'sphere')
+        voxel.select_edit_tool('erase')
+        self.assertEqual(voxel.current_brush_size(), (1, 4, 1))
         self.assertFalse(self.errors)
 
     def test_voxel_selection_paste_move_extrude_and_undo(self):
