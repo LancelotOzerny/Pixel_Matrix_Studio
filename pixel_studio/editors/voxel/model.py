@@ -194,6 +194,13 @@ def _slab_surface_faces(voxels):
                 yield normal, tuple(points), color
 
 
+def srgb_to_linear(value):
+    """Convert one normalized sRGB channel to scene-linear RGB."""
+    if value <= 0.04045:
+        return value / 12.92
+    return ((value + 0.055) / 1.055) ** 2.4
+
+
 def export_obj(path, voxels):
     export_obj_faces(path, surface_faces(voxels))
 
@@ -218,7 +225,9 @@ def export_obj_faces(path, geometry):
     names = {c: 'c'+c[1:] for c in colors}
     materials = []
     for c in sorted(colors):
-        rgb = [int(c[i:i+2],16)/255 for i in (1,3,5)]
+        # Palette colors are sRGB; Blender reads MTL Kd as scene-linear RGB.
+        # Convert only the exported material channels, never the source colors.
+        rgb = [srgb_to_linear(int(c[i:i+2], 16) / 255) for i in (1, 3, 5)]
         materials.append('newmtl '+names[c]+'\nKd '+' '.join(f'{v:.6f}' for v in rgb)+'\n')
     last = None
     for color,face in faces:
