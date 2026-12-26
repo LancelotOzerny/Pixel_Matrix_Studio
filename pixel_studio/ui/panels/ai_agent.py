@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, replace
 from copy import deepcopy
 from queue import Empty, Queue
 from threading import Event, Thread
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -25,6 +26,15 @@ class Conversation:
     preview: Image.Image | None = None
     status: str = ''
     prompt: str = ''
+
+
+
+@dataclass
+class AgentJob:
+    tab: str
+    cancel: Event
+    deadline: float
+    started: float = field(default_factory=time.monotonic)
 
 
 class AgentPanel(ttk.Frame):
@@ -121,7 +131,7 @@ class AgentPanel(ttk.Frame):
     def _destroy_panel(self, event):
         if event.widget is self:
             if self.job is not None:
-                self.job[1].set()
+                self.job.cancel.set()
             if self._poll_id is not None:
                 try:
                     self.after_cancel(self._poll_id)
@@ -180,8 +190,9 @@ class AgentPanel(ttk.Frame):
             previous.prompt = self._prompt()
         for old in set(self.conversations) - available:
             self.conversations.pop(old, None)
-            if self.job is not None and self.job[0] == old:
-                self.job[1].set()
+            if self.job is not None and self.job.tab == old:
+                self.job.cancel.set()
+                self.job = None
         changed_tab = key != self.tab
         self.tab = key if key in available else None
         if self.tab is not None:
@@ -245,7 +256,7 @@ class AgentPanel(ttk.Frame):
     def _update_controls(self):
         session = self._session()
         running = self.job is not None
-        local_running = running and self.job[0] == self.tab
+        local_running = running and self.job.tab == self.tab
         pending = session and session.pending is not None
         state = 'normal' if session and not running else 'disabled'
         self.send_button.configure(text='■' if local_running else '↑',
@@ -261,7 +272,7 @@ class AgentPanel(ttk.Frame):
             self.clear_button.pack(side='right')
         else:
             self.clear_button.pack_forget()
-        self.status_label.configure(text=session.status if session else tr('ai.no_project'))
+        self._display_status()
         if pending and session.preview is not None:
             if self._preview_source is not session.preview:
                 preview = session.preview.copy()
@@ -276,6 +287,14 @@ class AgentPanel(ttk.Frame):
             self.preview_label.configure(image='')
             self._preview_photo = None
             self._preview_source = None
+
+    def _display_status(self):
+        session = self._session()
+        text = session.status if session else tr('ai.no_project')
+        if self.job is not None and self.job.tab == self.tab:
+            text = tr('ai.elapsed', status=text, seconds=int(time.monotonic() - self.job.started))
+        if self.status_label.cget('text') != text:
+            self.status_label.configure(text=text)
 
     def _capture(self):
         voxel = self.app.active_voxel
@@ -347,9 +366,8 @@ class AgentPanel(ttk.Frame):
 
     def send(self):
         if self.job:
-            if self.job[0] == self.tab:
-                self.job[1].set()
-                self._set_status(tr('ai.cancelled'))
+            if self.job.tab == self.tab:
+                self._stop_job(tr('ai.cancelled'))
             return
         session = self._session()
         if not session:
@@ -380,7 +398,8 @@ class AgentPanel(ttk.Frame):
         prompt = prompt or 'Проанализируй приложенное изображение.'
         key = self.tab
         cancel = Event()
-        self.job = (key, cancel)
+        job = AgentJob(key, cancel, time.monotonic() + worker.timeout + 20)
+        self.job = job
         attachments = list(session.attachments)
         history = list(session.history[-20:])
         session.attachments.clear()
@@ -395,60 +414,86 @@ class AgentPanel(ttk.Frame):
         def run():
             try:
                 result = worker.run(draft, history, prompt, attachments, prefix, suffix, cancel,
-                                    lambda status: self.events.put((key, 'progress', status)),
-                                    lambda image: self.events.put((key, 'image', image)))
+                                    lambda status: self.events.put((job, 'progress', status)),
+                                    lambda image: self.events.put((job, 'image', image)))
                 preview = draft.screenshot() if draft.changed else None
-                self.events.put((key, 'done', (prompt, result, draft, preview, provider.label)))
+                self.events.put((job, 'done', (prompt, result, draft, preview, provider.label)))
             except Exception as exc:
-                self.events.put((key, 'error', str(exc)[:500]))
+                self.events.put((job, 'error', str(exc)[:500]))
 
         Thread(target=run, daemon=True).start()
+
+    def _stop_job(self, status, *, show_error=False):
+        if self.job is None:
+            return
+        job, self.job = self.job, None
+        job.cancel.set()
+        session = self.conversations.get(job.tab)
+        if session is not None:
+            session.status = status
+            if show_error:
+                session.messages.append(('hint', tr('ai.error') + ': ' + status))
+                session.messages = session.messages[-60:]
+        self._update_controls()
 
     def _poll(self):
         changed = False
         try:
-            while True:
-                key, kind, value = self.events.get_nowait()
+            try:
+                while True:
+                    job, kind, value = self.events.get_nowait()
+                    # A cancelled/timed-out worker can finish after a retry in the same project.
+                    # Only events from the current job may alter the user's conversation.
+                    if job is not self.job or job.cancel.is_set():
+                        continue
+                    changed = True
+                    session = self.conversations.get(job.tab)
+                    if kind in ('done', 'error'):
+                        self.job = None
+                    if session is None:
+                        continue
+                    if kind == 'progress':
+                        tool_key = 'ai.tool_screenshot' if value == 'create_screenshot' else 'ai.tool_' + value
+                        translated = tr(tool_key)
+                        session.status = value if translated == tool_key else translated
+                    elif kind == 'image':
+                        session.messages.append(('image', value))
+                    elif kind == 'error':
+                        session.status = value
+                        session.messages.append(('hint', tr('ai.error') + ': ' + value))
+                    elif kind == 'done':
+                        prompt, result, draft, preview, label = value
+                        session.messages.append(('assistant:' + label, result))
+                        session.history.extend([{'role': 'user', 'content': prompt},
+                                                {'role': 'assistant', 'content': result}])
+                        session.pending = draft if draft.changed else None
+                        session.preview = preview
+                        session.status = tr('ai.pending') if session.pending else ''
+                        session.history = session.history[-20:]
+                    session.messages = session.messages[-60:]
+            except Empty:
+                pass
+            # Independent of the SDK/network worker: even an unresponsive native
+            # dependency must not leave the editor stuck in the running state.
+            if self.job is not None and time.monotonic() >= self.job.deadline:
+                self._stop_job(tr('ai.request_timeout'), show_error=True)
                 changed = True
-                session = self.conversations.get(key)
-                cancelled = self.job is not None and self.job[1].is_set()
-                if kind in ('done', 'error'):
-                    self.job = None
-                if session is None:
-                    continue
-                if cancelled:
-                    session.status = tr('ai.cancelled')
-                    continue
-                if kind == 'progress':
-                    session.status = tr('ai.tool_screenshot') if value == 'create_screenshot' else value
-                elif kind == 'image':
-                    session.messages.append(('image', value))
-                elif kind == 'error':
-                    session.status = value
-                    session.messages.append(('hint', tr('ai.error') + ': ' + value))
-                elif kind == 'done':
-                    prompt, result, draft, preview, label = value
-                    session.messages.append(('assistant:' + label, result))
-                    session.history.extend([{'role': 'user', 'content': prompt},
-                                            {'role': 'assistant', 'content': result}])
-                    session.pending = draft if draft.changed else None
-                    session.preview = preview
-                    session.status = tr('ai.pending') if session.pending else ''
-                    session.history = session.history[-20:]
-                session.messages = session.messages[-60:]
-        except Empty:
-            pass
-        # Avoid rebuilding the entire chat on each timer tick.
-        if changed:
-            self._update_controls()
-        if self._rendered_entries() != getattr(self, '_last_rendered_entries', None):
-            self._render_messages(self._session())
-            self._last_rendered_entries = self._rendered_entries()
-        self._poll_id = self.after(100, self._poll)
+            if changed:
+                self._update_controls()
+            self._display_status()
+            if self._rendered_entries() != getattr(self, '_last_rendered_entries', None):
+                self._render_messages(self._session())
+                self._last_rendered_entries = self._rendered_entries()
+        finally:
+            # Keep polling even if a single UI redraw fails.
+            if self.winfo_exists():
+                self._poll_id = self.after(100, self._poll)
 
     def _rendered_entries(self):
         session = self._session()
-        return self.tab, len(session.messages) if session else 0, len(session.attachments) if session else 0
+        return (self.tab, len(session.messages) if session else 0,
+                id(session.messages[-1]) if session and session.messages else None,
+                len(session.attachments) if session else 0)
 
     def apply(self):
         session = self._session()

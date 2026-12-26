@@ -2,6 +2,7 @@ import tkinter as tk
 import webbrowser
 from queue import Empty, Queue
 from threading import Thread
+import time
 import json
 import random
 from dataclasses import replace
@@ -25,7 +26,8 @@ from pixel_studio.shortcuts import canonical, event_binding, event_key, accepts_
 from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from pixel_studio.settings_form import SettingsFormRenderer
 from pixel_studio.ai.client import AgentError
-from pixel_studio.ai.providers import COPILOT_INSTALL, MODEL_FIELDS, PROVIDERS, create_provider, launch_copilot_login
+from pixel_studio.ai.providers import (COPILOT_INSTALL, COPILOT_RUNTIME_INSTALL, MODEL_FIELDS, PROVIDERS,
+                                      create_provider, launch_copilot_login)
 from pixel_studio.settings_schema import FieldType, all_fields, categories
 from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
 from pixel_studio.viewport import PixelViewport
@@ -267,6 +269,10 @@ class SettingsMixin:
                 sdk.insert(0, COPILOT_INSTALL)
                 sdk.configure(state='readonly')
                 sdk.pack(fill='x', pady=4)
+                runtime = ttk.Entry(connection)
+                runtime.insert(0, COPILOT_RUNTIME_INSTALL)
+                runtime.configure(state='readonly')
+                runtime.pack(fill='x', pady=(0, 4))
                 login = ttk.Button(connection, text=tr('ai.github_login'))
                 login.pack(fill='x', pady=4)
                 status = ttk.Label(connection, wraplength=355, style='Muted.TLabel')
@@ -385,27 +391,45 @@ class SettingsMixin:
             return
         results = Queue()
         button.state(['disabled'])
-        status.configure(text=tr('ai.loading_models'))
+        current_stage = tr('ai.loading_models')
+        started = time.monotonic()
+        deadline = started + (230 if provider_name == 'GitHub Copilot' else 30)
+        status.configure(text=current_stage)
 
         def load():
             try:
-                models = provider.list_models()
-                if provider_name == 'GitHub Copilot' and models:
-                    models = ['auto'] + models
-                results.put((True, models))
+                if provider_name == 'GitHub Copilot':
+                    models = provider.list_models(progress=lambda stage: results.put(('progress', stage)))
+                    if models:
+                        models = ['auto'] + models
+                else:
+                    models = provider.list_models()
+                results.put(('done', models))
             except AgentError as exc:
-                results.put((False, str(exc)))
+                results.put(('error', str(exc)))
             except Exception:
-                results.put((False, tr('ai.error')))
+                results.put(('error', tr('ai.error')))
 
         def poll():
+            nonlocal current_stage
             if self.settings_window is not window or not choice.winfo_exists():
                 return
             try:
-                ok, value = results.get_nowait()
+                while True:
+                    kind, value = results.get_nowait()
+                    if kind != 'progress':
+                        break
+                    current_stage = value
             except Empty:
+                if time.monotonic() >= deadline:
+                    status.configure(text=tr('ai.request_timeout'))
+                    button.state(['!disabled'])
+                    return
+                status.configure(text=tr('ai.elapsed', status=current_stage,
+                                         seconds=int(time.monotonic() - started)))
                 self.after(100, poll)
                 return
+            ok = kind == 'done'
             button.state(['!disabled'])
             if ((provider_name == 'OpenAI' and self._settings_ai_key.get().strip() != key)
                     or (provider_name == 'Ollama' and self.setting_values['ai_ollama_url'].get() != url)):

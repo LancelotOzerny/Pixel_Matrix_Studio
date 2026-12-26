@@ -1,5 +1,10 @@
+import asyncio
 import base64
 from io import BytesIO
+from pathlib import Path
+from queue import Queue
+from tempfile import TemporaryDirectory
+import time
 from threading import Event
 from types import SimpleNamespace, ModuleType
 import sys
@@ -10,8 +15,10 @@ from PIL import Image
 
 from pixel_studio.ai.client import AgentError, AgentSession, OpenAIProvider
 from pixel_studio.ai.providers import (CopilotAgentSession, CopilotProvider, OllamaProvider, create_provider,
-                                      create_session, launch_copilot_login)
-from pixel_studio.ui.panels.ai_agent import AgentPanel
+                                      create_session, launch_copilot_login, _prepare_copilot_runtime,
+                                      _auto_copilot_model, _copilot_error)
+from pixel_studio.ui.panels.ai_agent import AgentPanel, AgentJob, Conversation
+from pixel_studio.core.localization import tr
 from test_ai_agent import pixel_draft
 
 
@@ -92,6 +99,7 @@ class ProviderTests(unittest.TestCase):
             return session
 
         received = []
+        progress = []
         async def send(prompt, **options):
             received.append(options)
             if len(received) == 1:
@@ -99,14 +107,19 @@ class ProviderTests(unittest.TestCase):
                 result = await tools['set_pixels'].handler(SimpleNamespace(
                     tool_name='set_pixels', arguments={'origin': [0, 0], 'palette': {'r': '#ff0000'}, 'rows': ['r']}))
                 self.assertIn('canvas_bounds', result.text_result_for_llm)
+                self.assertIn('"pixels"', prompt)
+                kwargs_callback = session.on.call_args.args[0]
+                kwargs_callback(SimpleNamespace(type='assistant.message_delta', data=SimpleNamespace(
+                    delta_content='Готово'), agent_id=None))
             return SimpleNamespace(data=SimpleNamespace(content='Готово'))
 
         session.send_and_wait = AsyncMock(side_effect=send)
         client.create_session = AsyncMock(side_effect=create)
         with patch.dict(sys.modules, {'copilot.tools': module}), \
+             patch('pixel_studio.ai.providers._prepare_copilot_runtime', new=AsyncMock(return_value='/runtime')), \
              patch('pixel_studio.ai.providers._copilot_client', return_value=client):
             result = CopilotAgentSession(CopilotProvider('auto')).run(
-                draft, [], 'Рисуй', [], '', '', Event(), lambda _: None, lambda _: None)
+                draft, [], 'Рисуй', [], '', '', Event(), progress.append, lambda _: None)
         self.assertEqual(result, 'Готово')
         self.assertEqual(len(received), 2)
         self.assertEqual(received[-1]['attachments'][0]['mimeType'], 'image/png')
@@ -114,9 +127,128 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(kwargs['tools']['excluded_tools'], ['builtin:*', 'mcp:*'])
         self.assertTrue(all(name.startswith('custom:') for name in kwargs['tools']['available_tools']))
         self.assertFalse(kwargs['enable_config_discovery'])
+        self.assertTrue(kwargs['events']['streaming'])
+        self.assertIn(tr('ai.copilot_prepare'), progress)
+        self.assertIn(tr('ai.copilot_auth'), progress)
+        self.assertIn(tr('ai.copilot_answer', model='gpt-vision'), progress)
+        self.assertIn('set_pixels', progress)
         self.assertEqual(original.pixels, ('....',) * 3)
         self.assertEqual(draft.reviewed_revision, draft.revision)
         client.stop.assert_awaited_once()
+
+
+    def test_prepare_runtime_uses_sdk_child_and_cache_path(self):
+        with TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / 'copilot-runtime'
+            runtime.touch()
+            child = MagicMock(returncode=0)
+            child.communicate = AsyncMock(return_value=(f'Runtime cached at: {runtime}\n'.encode(), b''))
+            statuses = []
+            with patch('pixel_studio.ai.providers._check_copilot_sdk'), \
+                 patch('pixel_studio.ai.providers.asyncio.create_subprocess_exec',
+                       new=AsyncMock(return_value=child)) as spawn:
+                result = asyncio.run(_prepare_copilot_runtime(statuses.append))
+            self.assertEqual(result, str(runtime.resolve()))
+            self.assertEqual(spawn.call_args.args[1:], ('-m', 'copilot', 'download-runtime'))
+            self.assertEqual(statuses, [tr('ai.copilot_prepare')])
+
+    def test_runtime_download_timeout_kills_child(self):
+        async def hang():
+            await asyncio.sleep(10)
+        child = MagicMock(returncode=None)
+        child.communicate = AsyncMock(side_effect=hang)
+        child.wait = AsyncMock()
+        with patch('pixel_studio.ai.providers._check_copilot_sdk'), \
+             patch('pixel_studio.ai.providers.COPILOT_RUNTIME_TIMEOUT', 0.01), \
+             patch('pixel_studio.ai.providers.asyncio.create_subprocess_exec',
+                   new=AsyncMock(return_value=child)):
+            with self.assertRaisesRegex(AgentError, 'download-runtime'):
+                asyncio.run(_prepare_copilot_runtime(lambda _: None))
+        child.kill.assert_called_once()
+
+    def test_copilot_startup_reports_stage_and_times_out(self):
+        async def hang():
+            await asyncio.sleep(10)
+        _, draft = pixel_draft()
+        module = ModuleType('copilot.tools')
+        module.Tool = module.ToolResult = module.ToolBinaryResult = SimpleNamespace
+        client = MagicMock()
+        client.start = AsyncMock(side_effect=hang)
+        client.stop = AsyncMock()
+        statuses = []
+        with patch.dict(sys.modules, {'copilot.tools': module}), \
+             patch('pixel_studio.ai.providers._prepare_copilot_runtime', new=AsyncMock(return_value='/runtime')), \
+             patch('pixel_studio.ai.providers._copilot_client', return_value=client):
+            with self.assertRaisesRegex(AgentError, 'запуск среды'):
+                CopilotAgentSession(CopilotProvider('auto'), timeout=0.01).run(
+                    draft, [], 'меч', [], '', '', Event(), statuses.append, lambda _: None)
+        self.assertIn(tr('ai.copilot_start'), statuses)
+        client.stop.assert_awaited_once()
+
+    def test_copilot_model_without_activity_times_out_and_aborts(self):
+        async def hang(*_args, **_kwargs):
+            await asyncio.sleep(10)
+        _, draft = pixel_draft()
+        module = ModuleType('copilot.tools')
+        module.Tool = module.ToolResult = module.ToolBinaryResult = SimpleNamespace
+        client = MagicMock()
+        client.start = AsyncMock()
+        client.stop = AsyncMock()
+        client.get_auth_status = AsyncMock(return_value=SimpleNamespace(is_authenticated=True))
+        client.list_models = AsyncMock(return_value=[
+            SimpleNamespace(id='gpt-vision', capabilities=SimpleNamespace(supports=SimpleNamespace(vision=True))),
+        ])
+        session = MagicMock()
+        session.send_and_wait = AsyncMock(side_effect=hang)
+        session.abort = AsyncMock()
+        session.disconnect = AsyncMock()
+        client.create_session = AsyncMock(return_value=session)
+        with patch.dict(sys.modules, {'copilot.tools': module}), \
+             patch('pixel_studio.ai.providers._prepare_copilot_runtime', new=AsyncMock(return_value='/runtime')), \
+             patch('pixel_studio.ai.providers._copilot_client', return_value=client), \
+             patch('pixel_studio.ai.providers.COPILOT_IDLE_TIMEOUT', 0.01):
+            with self.assertRaisesRegex(AgentError, 'gpt-vision'):
+                CopilotAgentSession(CopilotProvider('auto')).run(
+                    draft, [], 'меч', [], '', '', Event(), lambda _: None, lambda _: None)
+        session.abort.assert_awaited_once()
+        self.assertFalse(draft.changed)
+
+    def test_copilot_error_categories_do_not_expose_raw_details(self):
+        error = _copilot_error('Модель', RuntimeError('secret token ghp_EXAMPLE'), status=429)
+        self.assertIn('429', str(error))
+        self.assertIn(tr('ai.copilot_quota'), str(error))
+        self.assertNotIn('secret', str(error))
+        self.assertNotIn('ghp_', str(error))
+
+    def test_auto_prioritizes_available_lightweight_model(self):
+        self.assertEqual(_auto_copilot_model(['gpt-6', 'gpt-6-mini']), 'gpt-6-mini')
+        self.assertEqual(_auto_copilot_model(['gpt-6', 'claude-haiku']), 'claude-haiku')
+        self.assertEqual(_auto_copilot_model(['gpt-vision']), 'gpt-vision')
+
+    def test_panel_ignores_late_events_from_cancelled_job(self):
+        panel = MagicMock()
+        old = AgentJob('project', Event(), time.monotonic() + 10)
+        active = AgentJob('project', Event(), time.monotonic() + 10)
+        old.cancel.set()
+        panel.job = active
+        panel.conversations = {'project': Conversation(status='waiting')}
+        panel.events = Queue()
+        panel.events.put((old, 'error', 'old request failed'))
+        panel.events.put((active, 'progress', 'set_pixels'))
+        AgentPanel._poll(panel)
+        self.assertIs(panel.job, active)
+        self.assertEqual(panel.conversations['project'].status, tr('ai.tool_set_pixels'))
+        self.assertEqual(panel.conversations['project'].messages, [])
+
+    def test_panel_stop_releases_chat_and_sets_cancel(self):
+        panel = MagicMock()
+        job = AgentJob('project', Event(), time.monotonic() + 10)
+        panel.job = job
+        panel.conversations = {'project': Conversation(status='waiting')}
+        AgentPanel._stop_job(panel, tr('ai.cancelled'))
+        self.assertTrue(job.cancel.is_set())
+        self.assertIsNone(panel.job)
+        self.assertEqual(panel.conversations['project'].status, tr('ai.cancelled'))
 
     def test_enter_and_shift_enter_handlers(self):
         panel = MagicMock()

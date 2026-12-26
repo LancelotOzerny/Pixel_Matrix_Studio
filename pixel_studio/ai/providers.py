@@ -1,15 +1,19 @@
 """Optional Copilot SDK and local Ollama adapters for the editor's draft tools."""
 import asyncio
 import json
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
+
+from pixel_studio.core.localization import tr
 
 from .client import AgentError, AgentSession, OpenAIProvider, RULES, _NoRedirect, _json_text, execute_tool, editor_tools
 from .draft import image_input
@@ -17,6 +21,10 @@ from .draft import image_input
 PROVIDERS = ('OpenAI', 'GitHub Copilot', 'Ollama')
 MODEL_FIELDS = {'OpenAI': 'ai_model', 'GitHub Copilot': 'ai_github_model', 'Ollama': 'ai_ollama_model'}
 COPILOT_INSTALL = 'python -m pip install microsoft-copilot-sdk==2.0.16'
+COPILOT_RUNTIME_INSTALL = 'python -m copilot download-runtime'
+COPILOT_RUNTIME_TIMEOUT = 120
+COPILOT_STAGE_TIMEOUT = 30
+COPILOT_IDLE_TIMEOUT = 90
 
 
 def create_provider(name, model, api_key='', max_tokens=6144, ollama_url='http://127.0.0.1:11434'):
@@ -186,27 +194,135 @@ def launch_copilot_login():
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _copilot_client():
-    # Version 2 uses an explicitly isolated mode and source-qualified tool allowlists.
+def _check_copilot_sdk():
+    try:
+        if version('microsoft-copilot-sdk') != '2.0.16':
+            raise PackageNotFoundError
+    except PackageNotFoundError:
+        raise AgentError(f'GitHub Copilot: установите SDK: {COPILOT_INSTALL}') from None
+
+
+async def _prepare_copilot_runtime(progress):
+    """The SDK constructor can download synchronously. Provision in a cancellable child first."""
+    progress(tr('ai.copilot_prepare'))
+    _check_copilot_sdk()
+    if getattr(sys, 'frozen', False):
+        raise AgentError('GitHub Copilot: запустите редактор из исходников с установленным SDK.')
+    executable = Path(sys.executable)
+    if os.name == 'nt' and executable.name.lower() == 'pythonw.exe':
+        executable = executable.with_name('python.exe')
+    options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(executable), '-m', 'copilot', 'download-runtime',
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, **options)
+    except OSError:
+        raise AgentError(f'GitHub Copilot: не удалось запустить подготовку. Выполните {COPILOT_RUNTIME_INSTALL}.') from None
+    try:
+        output, _error = await asyncio.wait_for(process.communicate(), COPILOT_RUNTIME_TIMEOUT)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except TimeoutError:
+                pass
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise AgentError(f'GitHub Copilot: подготовка runtime заняла больше {COPILOT_RUNTIME_TIMEOUT} с. '
+                         f'Выполните {COPILOT_RUNTIME_INSTALL} в терминале.') from None
+    # The pinned SDK emits this line on successful provisioning, including cache hits.
+    marker = 'Runtime cached at: '
+    if process.returncode == 0:
+        for line in output.decode('utf-8', errors='replace').splitlines():
+            if line.startswith(marker):
+                path = Path(line[len(marker):].strip())
+                if path.is_file() and path.name.lower() in ('copilot-runtime', 'copilot-runtime.exe'):
+                    return str(path.resolve())
+    raise AgentError(f'GitHub Copilot: не удалось подготовить runtime. Выполните {COPILOT_RUNTIME_INSTALL} в терминале.')
+
+
+def _copilot_client(runtime_path):
+    # Use the verified, SDK-matched executable explicitly: no hidden download or native
+    # runtime loading in the editor process, and no dependency on the installed CLI version.
     try:
         from copilot import CopilotClient, RuntimeConnection
-        from importlib.metadata import version
-        if version('microsoft-copilot-sdk') != '2.0.16':
-            raise ImportError
-    except (ImportError, ModuleNotFoundError):
+    except ImportError:
         raise AgentError(f'GitHub Copilot: установите SDK: {COPILOT_INSTALL}') from None
     home = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot').expanduser().resolve()
-    return CopilotClient(mode='empty', runtime=RuntimeConnection.for_inprocess(base_directory=str(home)),
-                         github={'use_logged_in_user': True})
+    return CopilotClient(mode='empty', runtime=RuntimeConnection.for_spawned_stdio(
+        path=runtime_path, base_directory=str(home)), github={'use_logged_in_user': True})
 
 
-async def _vision_models(client):
-    auth = await client.get_auth_status()
+def _copilot_error(stage, error=None, *, status=None, category=None):
+    """Give actionable categories without leaking arbitrary SDK messages or credentials."""
+    detail = str(error).lower() if error is not None else ''
+    kind = str(category or '').lower()
+    if status == 429 or kind in ('quota', 'rate_limit') or any(
+            term in detail for term in ('429', 'rate limit', 'quota', 'credit balance')):
+        reason = tr('ai.copilot_quota')
+    elif status in (401, 403) or kind in ('authentication', 'authorization') or any(
+            term in detail for term in ('401', '403', 'not authenticated', 'unauthorized', 'authentication failed')):
+        reason = tr('ai.copilot_auth_error')
+    elif status == 404 or kind == 'model_not_found' or 'model not found' in detail:
+        reason = tr('ai.copilot_model_error')
+    elif isinstance(error, TimeoutError) or 'timed out' in detail or 'timeout' in detail:
+        reason = tr('ai.copilot_timeout')
+    else:
+        reason = tr('ai.copilot_connection_error')
+    code = f' (HTTP {status})' if type(status) is int and 400 <= status <= 599 else ''
+    return AgentError(f'GitHub Copilot — {stage}: {reason}{code}')
+
+
+async def _copilot_stage(stage, operation, progress, timeout=COPILOT_STAGE_TIMEOUT):
+    progress(stage)
+    try:
+        return await asyncio.wait_for(operation, timeout)
+    except AgentError:
+        raise
+    except Exception as exc:
+        raise _copilot_error(stage, exc) from None
+
+
+async def _vision_models(client, progress):
+    auth = await _copilot_stage(tr('ai.copilot_auth'), client.get_auth_status(), progress)
     if not auth.is_authenticated:
         raise AgentError('GitHub Copilot: сначала войдите в аккаунт через настройки AI Agent.')
-    models = await client.list_models()
+    models = await _copilot_stage(tr('ai.copilot_models'), client.list_models(), progress)
     return sorted({model.id for model in models if model.id != 'auto'
                    and getattr(getattr(getattr(model, 'capabilities', None), 'supports', None), 'vision', False)})
+
+
+def _auto_copilot_model(models):
+    # Prefer lightweight general-purpose models when the account actually offers them.
+    for model in models:
+        if model.startswith('gpt-') and 'mini' in model:
+            return model
+    if 'gpt-4.1' in models:
+        return 'gpt-4.1'
+    for model in models:
+        if 'haiku' in model.lower() or 'flash' in model.lower():
+            return model
+    return next((name for name in models if name.startswith('gpt-')), models[0] if models else '')
+
+
+async def _stop_copilot(client, session=None):
+    if session is not None:
+        try:
+            await asyncio.wait_for(session.disconnect(), 3)
+        except Exception:
+            pass
+    try:
+        await asyncio.wait_for(client.stop(), 8)
+    except Exception:
+        try:
+            await asyncio.wait_for(client.force_stop(), 3)
+        except Exception:
+            pass
 
 
 class CopilotProvider:
@@ -215,20 +331,27 @@ class CopilotProvider:
     def __init__(self, model):
         self.model = model.strip()
 
-    def list_models(self, timeout=30):
+    def list_models(self, timeout=210, progress=lambda _stage: None):
         async def load():
-            client = _copilot_client()
+            runtime_path = await _prepare_copilot_runtime(progress)
+            progress(tr('ai.copilot_start'))
             try:
-                await client.start()
-                return await _vision_models(client)
+                client = _copilot_client(runtime_path)
+            except AgentError:
+                raise
+            except Exception as exc:
+                raise _copilot_error(tr('ai.copilot_start'), exc) from None
+            try:
+                await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
+                return await _vision_models(client, progress)
             finally:
-                await client.stop()
+                await _stop_copilot(client)
         try:
             return asyncio.run(asyncio.wait_for(load(), timeout))
         except AgentError:
             raise
-        except Exception:
-            raise AgentError('GitHub Copilot: не удалось получить модели. Проверьте SDK, вход и доступ Copilot.') from None
+        except Exception as exc:
+            raise _copilot_error(tr('ai.copilot_models'), exc) from None
 
 
 class CopilotAgentSession:
@@ -238,44 +361,60 @@ class CopilotAgentSession:
         self.provider, self.max_calls, self.timeout = provider, max_calls, timeout
 
     def run(self, draft, history, prompt, attachments, prefix, suffix, cancel, progress, on_image):
+        stage = tr('ai.copilot_prepare')
+
+        def report(value):
+            nonlocal stage
+            if value != stage:
+                stage = value
+                progress(value)
+
         async def work():
             task = asyncio.create_task(self._run(draft, history, prompt, attachments, prefix, suffix,
-                                                 cancel, progress, on_image))
+                                                 cancel, report, on_image))
             deadline = time.monotonic() + self.timeout
             try:
                 while not task.done():
-                    if cancel.is_set() or time.monotonic() >= deadline:
-                        raise AgentError('Запрос отменён или превышен лимит времени.')
+                    if cancel.is_set():
+                        raise AgentError(tr('ai.cancelled'))
+                    if time.monotonic() >= deadline:
+                        raise _copilot_error(stage, TimeoutError())
                     await asyncio.wait({task}, timeout=0.1)
                 return task.result()
             finally:
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+        progress(stage)
         try:
             return asyncio.run(work())
         except AgentError:
             raise
-        except Exception:
-            # SDK exception strings can contain sensitive credentials or request data.
-            raise AgentError('GitHub Copilot: ошибка запроса. Проверьте вход, доступ, модель и лимиты Copilot.') from None
+        except Exception as exc:
+            raise _copilot_error(stage, exc) from None
 
     async def _run(self, draft, history, prompt, attachments, prefix, suffix, cancel, progress, on_image):
-        client = _copilot_client()
+        runtime_path = await _prepare_copilot_runtime(progress)
+        progress(tr('ai.copilot_start'))
+        client = _copilot_client(runtime_path)
         from copilot.tools import Tool, ToolResult, ToolBinaryResult
         session = None
         calls = 0
         limit_hit = False
         lock = asyncio.Lock()
+        last_activity = time.monotonic()
+        last_error = None
+        waiting = tr('ai.copilot_wait', model=self.provider.model)
 
         async def handle(invocation):
-            nonlocal calls, limit_hit
+            nonlocal calls, limit_hit, last_activity
             async with lock:
                 name = invocation.tool_name
                 if calls >= self.max_calls or cancel.is_set() or name not in allowed:
                     limit_hit = True
                     return ToolResult(text_result_for_llm='Tool limit or access denied.', result_type='failure')
                 calls += 1
+                last_activity = time.monotonic()
                 progress(name)
                 try:
                     output = execute_tool(draft, name, invocation.arguments or {}, on_image)
@@ -285,37 +424,99 @@ class CopilotAgentSession:
                                                                for image in images] or None)
                 except (ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
                     return ToolResult(text_result_for_llm=str(exc)[:500], result_type='failure')
+                finally:
+                    last_activity = time.monotonic()
+                    progress(waiting)
+
+        def handle_event(event):
+            # The SDK dispatches session events from its own transport; publish public
+            # activity only, never raw thinking, tool arguments, or SDK error text.
+            nonlocal last_activity, last_error
+            kind = getattr(event.type, 'value', event.type)
+            if kind == 'session.error':
+                data = event.data
+                last_error = (getattr(data, 'status_code', None), getattr(data, 'error_type', None))
+            if kind in ('assistant.turn_start', 'assistant.reasoning_delta', 'assistant.streaming_delta',
+                        'assistant.message_delta', 'assistant.message', 'tool.execution_start',
+                        'tool.execution_progress', 'tool.execution_complete', 'session.error'):
+                last_activity = time.monotonic()
+            if kind == 'assistant.message_delta':
+                progress(tr('ai.copilot_answer', model=model))
+            elif kind in ('assistant.turn_start', 'assistant.reasoning_delta', 'tool.execution_complete'):
+                progress(waiting)
+
+        async def send_with_activity(message, blobs):
+            nonlocal last_activity, last_error
+            last_activity = time.monotonic()
+            last_error = None
+            progress(waiting)
+            task = asyncio.create_task(session.send_and_wait(
+                message, attachments=blobs, timeout=self.timeout,
+                max_tool_turns=self.max_calls + 2, agent_mode='interactive'))
+            try:
+                while not task.done():
+                    if time.monotonic() - last_activity >= COPILOT_IDLE_TIMEOUT:
+                        raise _copilot_error(waiting, TimeoutError())
+                    await asyncio.wait({task}, timeout=0.2)
+                response = task.result()
+                if response is None and last_error is not None:
+                    raise _copilot_error(waiting, status=last_error[0], category=last_error[1])
+                return response
+            except AgentError:
+                raise
+            except Exception as exc:
+                status, category = last_error or (None, None)
+                raise _copilot_error(waiting, exc, status=status, category=category) from None
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
         definitions = editor_tools(draft)
         allowed = {tool['name'] for tool in definitions}
         try:
-            progress('GitHub Copilot…')
-            await client.start()
-            models = await _vision_models(client)
+            await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
+            models = await _vision_models(client, progress)
             model = self.provider.model
             if model == 'auto':
-                # Choose a confirmed vision model; generic Auto routing cannot guarantee images.
-                model = next((name for name in models if name.startswith('gpt-')), models[0] if models else '')
+                model = _auto_copilot_model(models)
             if model not in models:
                 raise AgentError('GitHub Copilot: выберите доступную модель с поддержкой изображений.')
-            session = await client.create_session(
-                model=model, system_message={'mode': 'replace', 'content': '\n\n'.join((RULES, prefix, suffix))},
-                tools={'definitions': [Tool(name=tool['name'], description=tool['description'],
-                                            parameters=tool['parameters'], handler=handle, skip_permission=True)
-                                       for tool in definitions],
-                       'available_tools': ['custom:' + tool['name'] for tool in definitions],
-                       'excluded_tools': ['builtin:*', 'mcp:*']},
-                inference={'allow_multiple_tool_calls': False},
-                enable_config_discovery=False, state={'enable_cross_session_store': False},
-                mcp={'servers': {}}, skills={'enabled': False})
-            context = _json_text(draft.summary())
+            waiting = tr('ai.copilot_wait', model=model)
+            instructions = '\n\n'.join((RULES, prefix, suffix,
+                'Use the supplied editor context before calling read tools. For a simple sprite, '
+                'prefer one complete rectangular set_pixels patch rather than many small calls. '
+                'Do not skip the visual review.'))
+            session = await _copilot_stage(
+                tr('ai.copilot_session', model=model), client.create_session(
+                    model=model, system_message={'mode': 'replace', 'content': instructions},
+                    tools={'definitions': [Tool(name=tool['name'], description=tool['description'],
+                                                parameters=tool['parameters'], handler=handle, skip_permission=True)
+                                           for tool in definitions],
+                           'available_tools': ['custom:' + tool['name'] for tool in definitions],
+                           'excluded_tools': ['builtin:*', 'mcp:*']},
+                    inference={'allow_multiple_tool_calls': False},
+                    enable_config_discovery=False, state={'enable_cross_session_store': False},
+                    mcp={'servers': {}}, skills={'enabled': False}, events={'streaming': True}),
+                progress)
+            session.on(handle_event)
+            context = draft.summary()
+            # Small pixel projects can be sent in one compact message to avoid multiple
+            # network round trips just to read the dimensions, selection, palette and rows.
+            if draft.kind == '2D' and draft.document.width * draft.document.height <= 4096:
+                small_context = {'project': draft.read_project(), 'selection': draft.selection}
+                try:
+                    context_text = _json_text(small_context)
+                except ValueError:
+                    context_text = _json_text(context)
+            else:
+                context_text = _json_text(context)
             transcript = json.dumps(history, ensure_ascii=False)
-            message = 'Previous chat (context only): ' + transcript + '\n\nCurrent editor: ' + context + '\n\n' + prompt
+            message = 'Previous chat (context only): ' + transcript + '\n\nCurrent editor: ' + context_text + '\n\n' + prompt
             blobs = [{'type': 'blob', 'data': image_input(image)['image_url'].split(',', 1)[1],
                       'mimeType': 'image/png', 'displayName': 'editor-image.png'} for image in attachments]
             for _ in range(self.max_calls + 2):
-                response = await session.send_and_wait(message, attachments=blobs, timeout=self.timeout,
-                                                       max_tool_turns=self.max_calls + 2, agent_mode='interactive')
+                response = await send_with_activity(message, blobs)
                 if cancel.is_set() or limit_hit:
                     raise AgentError('Лимит инструментов или отмена. Черновик не применён.')
                 if response is None:
@@ -333,16 +534,12 @@ class CopilotAgentSession:
                           'mimeType': 'image/png', 'displayName': 'draft.png'}]
                 message = 'Inspect the attached actual draft render. Correct errors before finalizing.'
             raise AgentError('Лимит запросов. Черновик не применён.')
-        except asyncio.CancelledError:
+        except (AgentError, asyncio.CancelledError):
             if session is not None:
                 try:
-                    await asyncio.wait_for(session.abort(), 5)
+                    await asyncio.wait_for(session.abort(), 3)
                 except Exception:
                     pass
             raise
         finally:
-            try:
-                if session is not None:
-                    await asyncio.wait_for(session.disconnect(), 5)
-            finally:
-                await asyncio.wait_for(client.stop(), 10)
+            await _stop_copilot(client, session)
