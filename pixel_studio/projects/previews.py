@@ -53,10 +53,7 @@ def scene_preview(data):
         offset_x, offset_y, offset_z = obj['offset']
         for (x, y, z), color in voxels.items():
             position = (x + offset_x, y + offset_y, z + offset_z)
-            geometry[position] = color
-            geometry.heights.pop(position, None)
-            if (x, y, z) in voxels.heights:
-                geometry.heights[position] = voxels.heights[x, y, z]
+            geometry.copy_cell(voxels, (x, y, z), position)
     return voxel_preview(geometry)
 
 

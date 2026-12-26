@@ -1,12 +1,15 @@
 """Edit one logical voxel without changing the JSON schema."""
 import json
 
+from .model import VoxelMap, cell_bounds
+
 def edit_cell(doc, x, y, z, tool, color):
     w,d,h=doc['size']
     if not (0<=x<w and 0<=y<d and 0<=z<h):
         return False
     palette=doc['palette']
     heights=doc.setdefault('heights',{})
+    slabs=doc.get('slabs', {})
     layer=next((l for l in doc['layers'] if l['z']==z),None)
     rows=layer.get('pixels',layer.get('data')) if layer else None
     old=rows[y][x] if rows else None
@@ -17,9 +20,10 @@ def edit_cell(doc, x, y, z, tool, color):
         return False
     target=None if tool=='erase' else color.lower()
     height=heights.get(old,1) if tool=='paint' else 1 if tool=='erase' else float(tool)
-    def symbol(c, ht):
+    slab = slabs.get(old) if tool == 'paint' else None
+    def symbol(c, ht, shape=None):
         for k,v in palette.items():
-            if (v.lower() if isinstance(v,str) else v)==c and heights.get(k,1)==ht:
+            if (v.lower() if isinstance(v,str) else v)==c and heights.get(k,1)==ht and slabs.get(k) == shape:
                 return k
         # Single-character symbols, including Unicode when ASCII is exhausted.
         for k in '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'+''.join(chr(i) for i in range(0x100,0xd800)):
@@ -27,9 +31,12 @@ def edit_cell(doc, x, y, z, tool, color):
                 palette[k]=c
                 if ht!=1:
                     heights[k]=ht
+                if shape is not None:
+                    doc.setdefault('slabs', {})[k] = shape
+                    slabs[k] = shape
                 return k
         raise ValueError('Palette is full')
-    key=symbol(target,height)
+    key=symbol(target,height,slab)
     if old==key:
         return False
     if layer is None:
@@ -70,7 +77,6 @@ def pick_voxel(voxels, origin, direction, size):
         return None
     t=max(0,bounds[0])+1e-8
     end=bounds[1]
-    heights=getattr(voxels,'heights',{})
     for _ in range(sum(size)+3):
         if t>end+1e-8:
             break
@@ -80,7 +86,7 @@ def pick_voxel(voxels, origin, direction, size):
         next_t=min(((p[i]+(direction[i]>0)-origin[i])/direction[i]
                     for i in range(3) if abs(direction[i])>1e-12),default=math.inf)
         if p in voxels:
-            box=intersect(p,(p[0]+1,p[1]+1,p[2]+heights.get(p,4)/4))
+            box=intersect(*cell_bounds(voxels, p))
             if box and box[0]>=-1e-8 and box[0]<=next_t+1e-8:
                 return p,box[2]
         t=next_t+1e-8
@@ -100,67 +106,123 @@ def normalize_model(voxels):
         raise ValueError('Model exceeds JSON safety limits (128 per axis, 262144 cells)')
     for p,c in voxels.items():
         q=tuple(p[i]-lo[i] for i in range(3))
-        result[q]=c
-        if p in voxels.heights:
-            result.heights[q]=voxels.heights[p]
+        result.copy_cell(voxels, p, q)
     return size,result
 
-def apply_model_tool(voxels, cell, normal, tool, color, with_shift=False):
-    """Edit a copy. Top placement fills a partial cell before carrying upward."""
-    from pixel_studio.editors.voxel.model import VoxelMap
-    result=VoxelMap()
-    result.update(voxels)
-    result.heights=dict(voxels.heights)
-    if cell not in result:
-        return None
-    if tool=='erase':
-        if len(result)==1:
-            return None
-        del result[cell]
-        result.heights.pop(cell,None)
-    elif tool=='paint':
-        result[cell]=color.lower()
-    else:
-        remaining=int(float(tool)*4)
-        if normal==(0,0,1):
-            p=cell
+def brush_cells(cell, normal, size):
+    """Square footprint on the plane perpendicular to the picked face."""
+    axis = next(i for i, n in enumerate(normal) if n)
+    u, v = (i for i in range(3) if i != axis)
+    start = -(size // 2)
+    for i in range(start, start + size):
+        for j in range(start, start + size):
+            point = list(cell)
+            point[u] += i
+            point[v] += j
+            yield tuple(point)
+
+
+def _stack_height(voxels, cell, axis, positive):
+    if cell not in voxels:
+        return 0
+    if axis == 2:
+        return voxels.heights.get(cell, 4)
+    slab = voxels.slabs.get(cell)
+    if slab and slab[0] == axis and slab[2] == positive:
+        return slab[1]
+    return 4
+
+
+def apply_brush(voxels, cell, normal, tool, color, size=1, axis=2, skip=()):
+    """Edit a square stamp in one copy-on-write transaction.
+
+    A partial slab can be thickened on its free face before continuing into
+    the neighboring logical cell. The brush doesn't replace occupied cells.
+    """
+    if not 1 <= size <= 50:
+        raise ValueError('Размер кисти: от 1 до 50')
+    if cell not in voxels:
+        return None, set()
+    result = select_voxels(voxels, voxels)
+    touched = set()
+    changed = False
+    pencil = tool not in ('erase', 'paint')
+    quarters = int(float(tool) * 4) if pencil else 4
+    positive = axis != 2 and normal[axis] < 0
+    stack = pencil and (normal == (0, 0, 1) and axis == 2 or
+                        axis in (0, 1) and normal[axis] != 0)
+    anchor_partial = stack and _stack_height(voxels, cell, axis, positive) < 4
+    for source in brush_cells(cell, normal, size):
+        if source in skip:
+            continue
+        touched.add(source)
+        if not pencil:
+            if source not in result:
+                continue
+            if tool == 'erase':
+                result.remove_cell(source)
+                changed = True
+            elif result[source] != color.lower():
+                result[source] = color.lower()
+                changed = True
+            continue
+
+        adjacent = tuple(p + n for p, n in zip(source, normal))
+        target = source if stack and (
+            source in voxels and _stack_height(voxels, source, axis, positive) < 4
+            or source not in voxels and anchor_partial) else adjacent
+        if target in skip:
+            continue
+        if stack:
+            remaining = quarters
             while remaining:
-                old=result.heights.get(p,4) if p in result else 0
-                if old==4:
-                    p=(p[0],p[1],p[2]+1)
-                    continue
-                take=min(4-old,remaining)
-                if p not in result:
-                    result[p]=color.lower()
-                height=old+take
-                if height==4:
-                    result.heights.pop(p,None)
-                else:
-                    result.heights[p]=height
-                remaining-=take
-                p=(p[0],p[1],p[2]+1)
-        else:
-            p=tuple(cell[i]+normal[i] for i in range(3))
-            if p in result:
-                return None
-            result[p]=color.lower()
-            if remaining!=4:
-                result.heights[p]=remaining
-    return normalize_with_shift(result) if with_shift else normalize_model(result)
+                if target in skip:
+                    break
+                old = _stack_height(result, target, axis, positive)
+                if old == 4:
+                    # Never jump through occupied cells to place a distant slab.
+                    break
+                take = min(4 - old, remaining)
+                if target not in result:
+                    result[target] = color.lower()
+                result.set_shape(target, axis, old + take, positive)
+                touched.add(target)
+                changed = True
+                remaining -= take
+                target = tuple(p + n for p, n in zip(target, normal))
+        elif target not in result:
+            result[target] = color.lower()
+            result.set_shape(target, axis, quarters, positive)
+            touched.add(target)
+            changed = True
+    if not changed or not result:
+        return None, touched
+    return normalize_with_shift(result), touched
+
+
+def apply_model_tool(voxels, cell, normal, tool, color, with_shift=False):
+    """Compatibility entry point for a single horizontal voxel."""
+    result, _ = apply_brush(voxels, cell, normal, tool, color)
+    if result is None:
+        return None
+    return result if with_shift else result[:2]
+
 
 def model_data(size, voxels):
-    """Serialize compact bounds with palette symbols shared by color and height."""
+    """Serialize palette symbols by color, horizontal height and vertical slab."""
     from itertools import chain
     symbols=iter(chain('123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
                        (chr(i) for i in range(0x100,0xd800))))
     palette={'0':None}
     heights={}
+    slabs={}
     keys={}
     w,d,h=size
     layers={}
     for (x,y,z),color in sorted(voxels.items()):
         q=voxels.heights.get((x,y,z),4)
-        pair=(color,q)
+        slab = voxels.slabs.get((x, y, z))
+        pair=(color,q,slab)
         if pair not in keys:
             key=next(symbols,None)
             if key is None:
@@ -169,10 +231,14 @@ def model_data(size, voxels):
             palette[key]=color
             if q!=4:
                 heights[key]=q/4
+            if slab:
+                axis, quarters, positive = slab
+                slabs[key] = {'axis': 'xy'[axis], 'thickness': quarters / 4,
+                              'side': 'max' if positive else 'min'}
         if z not in layers:
             layers[z]=[['0']*w for _ in range(d)]
         layers[z][y][x]=keys[pair]
-    return {'mode':'voxel','size':list(size),'palette':palette,'heights':heights,
+    return {'mode':'voxel','size':list(size),'palette':palette,'heights':heights,'slabs':slabs,
             'layers':[{'z':z,'pixels':[''.join(row) for row in rows]}
                       for z,rows in sorted(layers.items())]}
 
@@ -191,9 +257,7 @@ def select_voxels(voxels, cells):
     selection=VoxelMap()
     for p in cells:
         if p in voxels:
-            selection[p]=voxels[p]
-            if p in voxels.heights:
-                selection.heights[p]=voxels.heights[p]
+            selection.copy_cell(voxels, p, p)
     return selection
 
 def make_template(voxels, cells):
@@ -214,9 +278,7 @@ def template_placement(cell, normal, size, stamp):
     translated=VoxelMap()
     for p,color in stamp.items():
         q=tuple(p[i]+anchor[i] for i in range(3))
-        translated[q]=color
-        if p in stamp.heights:
-            translated.heights[q]=stamp.heights[p]
+        translated.copy_cell(stamp, p, q)
     return translated
 
 def placement_valid(voxels, translated):
@@ -237,8 +299,8 @@ def stamp_template(voxels, cell, normal, template):
 
 def merge_voxels(voxels, translated):
     result=select_voxels(voxels,voxels)
-    result.update(translated)
-    result.heights.update(translated.heights)
+    for p in translated:
+        result.copy_cell(translated, p, p)
     return normalize_with_shift(result)
 
 def paste_voxels(voxels, cell, normal, size, stamp):

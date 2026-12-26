@@ -57,9 +57,7 @@ class VoxelBoundsMixin:
             offset = obj['offset']
             for cell, world in zip(obj['voxels'], world_cells(obj['voxels'], offset)):
                 if contains(bounds, world):
-                    kept[cell] = obj['voxels'][cell]
-                    if cell in obj['voxels'].heights:
-                        kept.heights[cell] = obj['voxels'].heights[cell]
+                    kept.copy_cell(obj['voxels'], cell, cell)
             if not kept:
                 continue
             if len(kept) != len(obj['voxels']):

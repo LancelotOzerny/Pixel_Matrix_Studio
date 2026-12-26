@@ -138,6 +138,10 @@ def apply_theme(root, name=None):
     style.configure('Toolbar.TButton', background=PANEL, bordercolor=PANEL,
                     lightcolor=PANEL, darkcolor=PANEL, padding=(5, 3))
     style.map('Toolbar.TButton', background=[('active', HOVER), ('pressed', RAISED)])
+    style.configure('ToolOption.TButton', padding=(4, 2))
+    style.configure('Selected.ToolOption.TButton', background=ACCENT, foreground='#ffffff',
+                    bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT, padding=(4, 2))
+    style.map('Selected.ToolOption.TButton', background=[('active', ACCENT_HOVER), ('pressed', ACCENT)])
     style.configure('Inspector.TButton', background=RAISED, padding=(7, 6))
     style.configure('Selected.Inspector.TButton', background=PANEL, bordercolor=ACCENT_HOVER,
                     lightcolor=ACCENT_HOVER, darkcolor=ACCENT_HOVER, padding=(7, 6))

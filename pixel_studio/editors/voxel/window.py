@@ -27,6 +27,7 @@ from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
 from .ui.voxel_hierarchy import HierarchyMixin
+from .ui.tool_options import VoxelToolOptions
 from .scene import SceneMixin
 from .camera import CameraMixin
 from .renderer import RendererMixin
@@ -79,6 +80,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self._render_camera = None
         self.tool_buttons = {}
         self.pencil_height = '1'
+        self.pencil_axis = 2
+        self.brush_sizes = {'pencil': 1, 'erase': 1, 'paint': 1}
         self._axis_view = None
         self.selected_cell = None
         self.selection=set()
@@ -120,6 +123,8 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         Tooltip(grid_button, 'Настройки сетки')
         ttk.Button(bar, text='⛶', width=3, command=self.reset_view).pack(side='left', padx=(5, 0))
         ttk.Button(bar, textvariable=self.scene_mode, command=self.toggle_scene_mode).pack(side='left', padx=8)
+        self.tool_options = VoxelToolOptions(self, self)
+        self.tool_options.pack(fill='x', pady=(0, 6))
         self._make_inspector(parent.palette_controls)
         self.scene_panes = tk.PanedWindow(self, orient='horizontal', bg=BORDER,
                                           bd=0, sashwidth=7, sashrelief='flat')
@@ -131,9 +136,9 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         tools=self.floating_tools.content
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[3]))/'assets'/'icons'
         for label,value,icon,action in [
-            ('Выделение — кисть / область','select','select',self.show_selection_modes),
+            ('Выделение','select','select',lambda:self.select_edit_tool('select')),
             ('Вытягивание выделения по осям','extrude','extrude',lambda:self.select_edit_tool('extrude')),
-            ('Карандаш — высота блока','pencil','pencil',self.show_pencil_menu),
+            ('Карандаш','pencil','pencil',lambda:self.select_edit_tool(self.pencil_height)),
             ('Удалить','erase','eraser',lambda:self.select_edit_tool('erase')),
             ('Закрасить','paint','fill',lambda:self.select_edit_tool('paint')),
             ('Пипетка','eyedropper','eyedropper',lambda:self.select_edit_tool('eyedropper')),
@@ -147,9 +152,6 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             button.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
-        self.pencil_menu=tk.Menu(self, tearoff=False)
-        for index,height in enumerate(('1','0.75','0.5','0.25'),1):
-            self.pencil_menu.add_command(label=height,accelerator=str(index),command=lambda h=height:self.choose_height(h))
         self.move_button = ToolIconButton(tools, assets/'pan.png', lambda: self.canvas.focus_set())
         Tooltip(self.move_button, 'Перемещение объекта по осям')
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
@@ -158,9 +160,6 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         Tooltip(orbit,'Вращение (R)')
         self.template_button=self.tool_buttons['template']
         self.template_label=ttk.Label(tools, text='', wraplength=42, background=PANEL)
-        self.selection_menu=tk.Menu(self, tearoff=False)
-        self.selection_menu.add_command(label='Кисть',command=lambda:self.set_selection_mode('brush'))
-        self.selection_menu.add_command(label='Область',command=lambda:self.set_selection_mode('area'))
         self.canvas = tk.Canvas(viewport,bg=VIEW_BG,highlightthickness=0)
         self.hierarchy_panel = self.build_hierarchy_panel(self.scene_panes)
         self.scene_panes.add(self.hierarchy_panel, minsize=150, width=220, stretch='never')
@@ -187,6 +186,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.canvas.bind('<Button-5>',lambda e:self.scale(1/1.12))
 
         self.stroke_seen=set()
+        self.stroke_sources=set()
         self.stroke_active=False
         self._stroke_recorded=False
         self.world_offset=(0,0,0)

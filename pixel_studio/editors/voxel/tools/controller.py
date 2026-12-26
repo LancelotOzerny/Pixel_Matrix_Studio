@@ -22,6 +22,8 @@ from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
 from ..bounds import world_cells
+from ..editor import apply_brush, brush_cells
+from ..ui.tool_options import PENCIL_TOOLS
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T','extrude':'X'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -56,6 +58,7 @@ class ToolsMixin:
         if not self.is_edit_mode():
             self.move_button.set_active(True)
         self.floating_tools.reflow()
+        self.tool_options.refresh()
 
     def dispatch_key(self,e):
         if not accepts_editor_shortcuts(e):
@@ -122,12 +125,17 @@ class ToolsMixin:
             self._dragging=True
         elif tool=='orbit':
             self.start_drag(e)
-        elif tool in ('select', 'extrude'):
+        elif tool == 'extrude':
+            # Extrusion acts on the existing selection, never creates a new one.
+            if not self.start_selection_drag(e.x, e.y):
+                self.status.set('Сначала выделите область (V), затем потяните за ось')
+        elif tool == 'select':
             if not e.state & 0x0005 and self.start_selection_drag(e.x, e.y):
                 return
             self.begin_selection(e)
         else:
             self.stroke_seen.clear()
+            self.stroke_sources.clear()
             self._stroke_recorded=False
             self.stroke_active=tool in ('1','0.75','0.5','0.25','erase','paint')
             self.edit_3d(e)
@@ -170,22 +178,35 @@ class ToolsMixin:
         self.stroke_active=False
         self._stroke_recorded=False
         self.stroke_seen.clear()
+        self.stroke_sources.clear()
         if self._panning or self.edit_tool.get()=='orbit':
             self._panning=False
             self.end_drag(e)
 
-    def show_pencil_menu(self):
-        self.select_edit_tool(self.pencil_height)
-        button=self.tool_buttons['pencil']
-        self.pencil_menu.tk_popup(button.winfo_rootx()+button.winfo_width(),button.winfo_rooty())
+    def current_brush_size(self, tool=None):
+        tool = self.edit_tool.get() if tool is None else tool
+        return self.brush_sizes.get('pencil' if tool in PENCIL_TOOLS else tool, 1)
 
-    def choose_height(self,height):
-        self.pencil_height=height
+    def set_brush_size(self, size):
+        tool = self.edit_tool.get()
+        tool = 'pencil' if tool in PENCIL_TOOLS else tool
+        if tool in self.brush_sizes and 1 <= size <= 50:
+            self.brush_sizes[tool] = size
+            self.schedule_draw()
+
+    def choose_pencil_axis(self, axis):
+        self.pencil_axis = axis
+        self.select_edit_tool(self.pencil_height)
+
+    def choose_height(self, height):
+        self.pencil_height = height
         self.select_edit_tool(height)
 
     def select_edit_tool(self,value):
         self.cancel_selection_drag()
         self.edit_tool.set(value)
+        if value in PENCIL_TOOLS:
+            self.pencil_height = value
         if self.parent.active_voxel is self:
             self.parent.refresh_sketch_tool()
         self._hover_key=None
@@ -195,6 +216,7 @@ class ToolsMixin:
         active='pencil' if value in ('1','0.75','0.5','0.25') else value
         for key,button in self.tool_buttons.items():
             button.set_active(key==active)
+        self.tool_options.refresh()
 
     def tool_shortcut(self,e,tool):
         if e.state & 0x000c or isinstance(e.widget,(tk.Entry,ttk.Entry,tk.Text,ttk.Combobox)):
@@ -232,8 +254,7 @@ class ToolsMixin:
                 voxels = VoxelMap()
                 cell = (0, 0, 0)
                 voxels[cell] = self.edit_color
-                if tool != '1':
-                    voxels.heights[cell] = int(float(tool) * 4)
+                voxels.set_shape(cell, self.pencil_axis, int(float(tool) * 4))
                 self.stroke_seen.add(self.world_offset)
                 self.commit_edit(((1, 1, 1), voxels, cell))
             return
@@ -260,30 +281,33 @@ class ToolsMixin:
             except ValueError as exc:
                 self.status.set(str(exc))
             return
-        if self.stroke_active:
-            cell,normal=hit
-            world=tuple(cell[i]+self.world_offset[i] for i in range(3))
-            key=world
-            if key in self.stroke_seen:
-                return
-            self.stroke_seen.add(key)
-            tool=self.edit_tool.get()
-            if tool not in ('erase','paint'):
-                self.stroke_seen.add(tuple(world[i]+normal[i] for i in range(3)))
-        self.apply_at(hit,self.edit_tool.get(),self.edit_color)
+        self.apply_at(hit, self.edit_tool.get(), self.edit_color)
 
-    def apply_at(self,hit,tool,color):
-        cell,normal=hit
+    def apply_at(self, hit, tool, color):
+        cell, normal = hit
+        offset = self.world_offset
+        skip = {tuple(p[i] - offset[i] for i in range(3)) for p in self.stroke_seen} if self.stroke_active else set()
+        size = self.current_brush_size(tool)
+        world = tuple(p + n for p, n in zip(cell, offset))
+        # Wide stamps must process newly reached edge cells even when their
+        # centers overlap the previous stamp. For pencil strokes, do not
+        # build another layer on a voxel that the same stroke just created.
+        if cell in skip and (size == 1 or tool in PENCIL_TOOLS and world not in self.stroke_sources):
+            return
         try:
-            result=apply_model_tool(self.voxels,cell,normal,tool,color,with_shift=True)
+            result, touched = apply_brush(self.voxels, cell, normal, tool, color,
+                                          size, self.pencil_axis, skip)
         except ValueError as exc:
-            messagebox.showerror('3D',str(exc),parent=self)
+            self.status.set(str(exc))
             return
         if result is None:
-            if tool=='erase' and len(self.voxels)==1:
-                self.status.set('Нельзя удалить последний воксель')
+            if tool == 'erase':
+                self.status.set('Нельзя удалить последний воксель объекта')
             return
-        self.commit_edit(result)
+        if self.commit_edit(result) and self.stroke_active:
+            self.stroke_seen.update(tuple(p[i] + offset[i] for i in range(3)) for p in touched)
+            self.stroke_sources.update(tuple(p[i] + offset[i] for i in range(3))
+                                       for p in brush_cells(cell, normal, size) if p in touched)
 
     def commit_edit(self, result, selected=None):
         if not self.is_edit_mode():

@@ -183,6 +183,93 @@ class EditorUITests(unittest.TestCase):
         self.assertTrue(all(set(obj['voxels'].values()) == {'#93bb26'}
                             for obj in voxel.scene_objects))
 
+    def test_voxel_tool_options_brush_and_existing_extrusion_selection(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.tool_buttons['pencil'].command()
+        options = voxel.tool_options
+        self.assertTrue(options.winfo_manager())
+        self.assertEqual(voxel.edit_tool.get(), '1')
+        options.brush_value.set('3')
+        options.axis_buttons[0].invoke()
+        options.shape_buttons['0.5'].invoke()
+        self.assertEqual(voxel.current_brush_size(), 3)
+        voxel.apply_at(((0, 0, 0), (0, 0, 1)), voxel.edit_tool.get(), '#ff0000')
+        self.assertEqual(len(voxel.voxels.slabs), 9)
+        self.assertTrue(all(shape == (0, 2, False) for shape in voxel.voxels.slabs.values()))
+        self.assertEqual(len(voxel.undo_stack), 1)
+        voxel.select_edit_tool('erase')
+        self.assertEqual(voxel.current_brush_size(), 1)
+        options.brush_value.set('4')
+        voxel.select_edit_tool('0.5')
+        self.assertEqual(voxel.current_brush_size(), 3)
+        self.assertEqual(voxel.pencil_axis, 0)
+        voxel.select_edit_tool('select')
+        options.selection_buttons['area'].invoke()
+        voxel.select_all()
+        before = set(voxel.selection)
+        voxel.select_edit_tool('extrude')
+        with patch.object(voxel, 'start_selection_drag', return_value=False):
+            voxel.left_press(SimpleNamespace(x=100, y=100, state=0))
+        self.assertEqual(voxel.selection, before)
+        self.assertEqual(voxel.selection_mode, 'area')
+        self.assertFalse(voxel.selection_stroke)
+        self.assertFalse(options.selection_group.winfo_manager())
+        voxel.select_edit_tool('0.5')
+        self.app.geometry('650x650')
+        self.app.update()
+        for group in options._groups:
+            self.assertLessEqual(group.winfo_x() + group.winfo_width(), options.winfo_width())
+        self.app.change_theme('light')
+        self.app.update()
+        self.assertTrue(options.shape_group.winfo_ismapped())
+        self.assertFalse(self.errors)
+
+    def test_overlapping_voxel_brush_stamps_extend_one_stroke(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        voxel.set_text({'mode': 'voxel', 'size': [5, 3, 1],
+                        'palette': {'1': '#112233'}, 'layers': [{'z': 0, 'pixels': ['11111'] * 3}]})
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.choose_height('1')
+        voxel.set_brush_size(3)
+        voxel.stroke_active = True
+        voxel.apply_at(((1, 1, 0), (0, 0, 1)), '1', '#ffffff')
+        voxel.apply_at(((2, 1, 0), (0, 0, 1)), '1', '#ffffff')
+        self.assertEqual(len(voxel.voxels), 27)
+        self.assertEqual(len(voxel.undo_stack), 1)
+        voxel.apply_at(((2, 1, 1), (0, 0, 1)), '1', '#ffffff')
+        self.assertEqual(len(voxel.voxels), 27)
+        voxel.stroke_active = False
+        voxel.history()
+        self.assertEqual(len(voxel.voxels), 15)
+
+    def test_voxel_vertical_slab_rotation_and_project_roundtrip(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.choose_pencil_axis(1)
+        voxel.choose_height('0.25')
+        voxel.apply_at(((0, 0, 0), (0, 0, 1)), voxel.edit_tool.get(), '#ff0000')
+        self.assertEqual(voxel.voxels.slabs, {(0, 0, 1): (1, 1, False)})
+        voxel.toggle_scene_mode()
+        voxel.rotate_scene_selection()
+        self.assertEqual(voxel.voxels.slabs, {(0, 0, 1): (0, 1, True)})
+        voxel.path = self.path.with_name('vertical.json')
+        self.assertTrue(voxel.save())
+        voxel.set_text(voxel.path.read_text())
+        self.assertEqual(voxel.voxels.slabs, {(0, 0, 1): (0, 1, True)})
+        voxel.draw()
+        self.assertTrue(voxel._faces)
+        self.assertFalse(self.errors)
+
     def test_voxel_selection_paste_move_extrude_and_undo(self):
         self.app.open_voxel_mode()
         self.app.update()

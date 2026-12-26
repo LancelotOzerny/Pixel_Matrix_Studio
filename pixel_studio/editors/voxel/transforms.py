@@ -15,9 +15,7 @@ def _translated(voxels, delta):
     result = VoxelMap()
     for cell, color in voxels.items():
         dest = tuple(p + d for p, d in zip(cell, delta))
-        result[dest] = color
-        if cell in voxels.heights:
-            result.heights[dest] = voxels.heights[cell]
+        result.copy_cell(voxels, cell, dest)
     return result
 
 
@@ -65,9 +63,7 @@ def extrude_selection(voxels, cells, axis, distance):
             point = tuple(destination if i == axis else cell[i] for i in range(3))
             if point in voxels:
                 raise ValueError('Вытягивание пересекается с существующими вокселями')
-            added[point] = selected[cell]
-            if cell in selected.heights:
-                added.heights[point] = selected.heights[cell]
+            added.copy_cell(selected, cell, point)
     if not added:
         return None
     return merge_voxels(voxels, added), set(added)

@@ -1,5 +1,6 @@
 """MVP voxel workspace using Tk canvas and cached perspective projection."""
 import math
+from itertools import product
 from copy import deepcopy
 import json
 import sys
@@ -22,6 +23,7 @@ from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
 from .bounds import world_cells
+from .model import cell_bounds
 from pixel_studio.core.localization import tr
 from pixel_studio.projects.bounds import contains
 
@@ -115,7 +117,8 @@ class RendererMixin:
             if hit:
                 cell, normal = hit
                 axis = next(i for i, value in enumerate(normal) if value)
-                edge = cell[axis] + (obj['voxels'].heights.get(cell, 4)/4 if axis == 2 and normal[axis] > 0 else int(normal[axis] > 0))
+                low, high = cell_bounds(obj['voxels'], cell)
+                edge = high[axis] if normal[axis] > 0 else low[axis]
                 distance = (edge-local[axis])/direction[axis] if direction[axis] else float('inf')
                 candidates.append((distance, index))
         return min(candidates)[1] if candidates else None
@@ -227,7 +230,11 @@ class RendererMixin:
     def schedule_draw(self):
         # Coalesce bursts of mouse and resize events; render latest camera only.
         if self._pending_draw is None:
-            self._pending_draw = self.after(16,self.draw)
+            self._pending_draw = self.after(16, self._draw_scheduled)
+
+    def _draw_scheduled(self):
+        self._pending_draw = None
+        self.draw()
 
     def mesh(self):
         layer=self.layer.get()
@@ -239,20 +246,22 @@ class RendererMixin:
             vox = VoxelMap()
         # Merge adjacent coplanar faces of the same color into rectangles.
         planes={}
+        partial_axes = {slab[0] for slab in vox.slabs.values()}
+        scales = (4 if 0 in partial_axes else 1, 4 if 1 in partial_axes else 1, 4)
         for normal,pts,color in surface_faces(vox):
             axis=next(i for i,v in enumerate(normal) if v)
             u,v=[i for i in range(3) if i!=axis]
             plane=pts[0][axis]
             key=(axis,normal[axis],plane,color)
-            # Integer quarter-grid for vertical spans; horizontal axes stay unit-sized.
-            su,sv=4 if u==2 else 1,4 if v==2 else 1
+            # Use quarter coordinates only along axes that have partial geometry.
+            su, sv = scales[u], scales[v]
             lo_u,hi_u=int(min(p[u] for p in pts)*su),int(max(p[u] for p in pts)*su)
             lo_v,hi_v=int(min(p[v] for p in pts)*sv),int(max(p[v] for p in pts)*sv)
             planes.setdefault(key,set()).update((i,j) for i in range(lo_u,hi_u) for j in range(lo_v,hi_v))
         faces=[]
         for (axis,sign,plane,color), cells in planes.items():
             u,v=[i for i in range(3) if i!=axis]
-            su,sv=4 if u==2 else 1,4 if v==2 else 1
+            su, sv = scales[u], scales[v]
             shade=0.98 if axis==2 else 0.78 if axis==0 else 0.60
             fill=tuple(int(int(color[i:i+2],16)*shade) for i in (1,3,5))
             while cells:
@@ -292,7 +301,9 @@ class RendererMixin:
         return faces
 
     def draw(self):
-        self._pending_draw=None
+        if self._pending_draw is not None:
+            self.after_cancel(self._pending_draw)
+            self._pending_draw = None
         w,d,h=self.size
         cw,ch=self.canvas.winfo_width(),self.canvas.winfo_height()
         if cw<2 or ch<2:
@@ -353,10 +364,10 @@ class RendererMixin:
         for selected in self.selection if self.object_is_visible(self.active_object) else ():
             if selected not in self.voxels or (self.layer.get()!='Все' and selected[2]!=int(self.layer.get())):
                 continue
-            x,y,z=selected
-            height=self.voxels.heights.get(selected,4)/4
-            vertices=[(x+i-w/2,y+j-d/2,z+k*height-h/2)
-                      for i in (0,1) for j in (0,1) for k in (0,1)]
+            low, high = cell_bounds(self.voxels, selected)
+            vertices = [tuple((high[a] if corner[a] else low[a]) - self.size[a] / 2
+                              for a in range(3))
+                        for corner in product((0, 1), repeat=3)]
             for i in range(8):
                 for bit in (1,2,4):
                     j=i^bit
@@ -366,7 +377,7 @@ class RendererMixin:
         self._hover_key=hit
         tool=self.edit_tool.get()
         hint=''
-        if hit and tool not in ('pan','orbit'):
+        if hit and tool not in ('pan','orbit','extrude'):
             cell,normal=hit
             if tool=='template' and self.template_voxels is not None:
                 cache_key=(id(self.voxels),id(self.template_voxels),hit)
@@ -397,10 +408,10 @@ class RendererMixin:
                 else:
                     hint = ' | Шаблон: ' + ('ЛКМ — установить' if valid else 'пересечение или превышение размера')
             else:
-                x,y,z=cell
-                height=self.voxels.heights.get(cell,4)/4
-                vertices=[(x+i-w/2,y+j-d/2,z+k*height-h/2)
-                          for i in (0,1) for j in (0,1) for k in (0,1)]
+                low, high = cell_bounds(self.voxels, cell)
+                vertices = [tuple((high[a] if corner[a] else low[a]) - self.size[a] / 2
+                                  for a in range(3))
+                            for corner in product((0, 1), repeat=3)]
                 if in_front(vertices):
                     overlay=image.copy()
                     brush=ImageDraw.Draw(overlay)
@@ -410,6 +421,24 @@ class RendererMixin:
                             if i<j:
                                 brush.line([project(vertices[i]),project(vertices[j])],fill='white',width=2)
                     image=Image.blend(image,overlay,0.35)
+                if tool in ('1', '0.75', '0.5', '0.25', 'paint', 'erase'):
+                    brush_size = self.current_brush_size(tool)
+                    if brush_size > 1:
+                        start = -(brush_size // 2)
+                        axis = next(i for i, n in enumerate(normal) if n)
+                        u, v = (i for i in range(3) if i != axis)
+                        corners = []
+                        plane = high[axis] if normal[axis] > 0 else low[axis]
+                        for du, dv in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                            point = list(cell)
+                            point[axis] = plane
+                            point[u] += start + du * brush_size
+                            point[v] += start + dv * brush_size
+                            corners.append(tuple(point[a] - self.size[a] / 2 for a in range(3)))
+                        if in_front(corners):
+                            outline = [project(p) for p in corners]
+                            ImageDraw.Draw(image).line([*outline, outline[0]], fill='#ffe16b', width=2)
+
         if self.selection_preview is not None:
             (_, transformed, shift), cells = self.selection_preview
             ghost = select_voxels(transformed, {

@@ -13,16 +13,66 @@ DIRECTIONS = (
 )
 
 class VoxelMap(dict):
-    """Color mapping with optional quarter-height metadata per logical cell."""
+    """Colors plus optional quarter-cell geometry in the logical voxel grid."""
     def __init__(self):
         super().__init__()
         self.heights = {}
+        # Vertical slabs: (axis, number of quarters, positive-side anchor).
+        self.slabs = {}
+
+    def copy_cell(self, source, cell, destination):
+        height = getattr(source, 'heights', {}).get(cell)
+        slab = getattr(source, 'slabs', {}).get(cell)
+        self[destination] = source[cell]
+        self.heights.pop(destination, None)
+        self.slabs.pop(destination, None)
+        if height is not None:
+            self.heights[destination] = height
+        if slab is not None:
+            self.slabs[destination] = slab
+
+    def set_shape(self, cell, axis, quarters, positive=False):
+        self.heights.pop(cell, None)
+        self.slabs.pop(cell, None)
+        if quarters < 4:
+            if axis == 2:
+                self.heights[cell] = quarters
+            else:
+                self.slabs[cell] = (axis, quarters, bool(positive))
+
+    def remove_cell(self, cell):
+        del self[cell]
+        self.heights.pop(cell, None)
+        self.slabs.pop(cell, None)
 
     def layer(self, z):
         result = VoxelMap()
-        result.update((p,c) for p,c in self.items() if p[2] == z)
-        result.heights = {p:h for p,h in self.heights.items() if p[2] == z}
+        for cell in self:
+            if cell[2] == z:
+                result.copy_cell(self, cell, cell)
         return result
+
+
+def cell_quarter_bounds(voxels, cell):
+    """Absolute integer box in quarter units, including vertical slab anchors."""
+    low = [p * 4 for p in cell]
+    high = [p + 4 for p in low]
+    slab = getattr(voxels, 'slabs', {}).get(cell)
+    if slab:
+        axis, quarters, positive = slab
+        if positive:
+            low[axis] = high[axis] - quarters
+        else:
+            high[axis] = low[axis] + quarters
+    else:
+        high[2] = low[2] + getattr(voxels, 'heights', {}).get(cell, 4)
+    return tuple(low), tuple(high)
+
+
+def cell_bounds(voxels, cell):
+    low, high = cell_quarter_bounds(voxels, cell)
+    return tuple(n / 4 for n in low), tuple(n / 4 for n in high)
+
 
 def parse_voxels(raw):
     obj = raw if isinstance(raw, dict) else json.loads(raw)
@@ -43,6 +93,16 @@ def parse_voxels(raw):
     for key, height in heights.items():
         if key not in palette or palette[key] is None or type(height) not in (int, float) or height not in (0.25, 0.5, 0.75, 1):
             raise ValueError('heights: colored palette keys and 0.25, 0.5, 0.75 or 1')
+    slabs = obj.get('slabs', {})
+    if not isinstance(slabs, dict):
+        raise ValueError('slabs must be an object')
+    for key, slab in slabs.items():
+        if (key not in palette or palette[key] is None or key in heights
+                or not isinstance(slab, dict) or slab.get('axis') not in ('x', 'y')
+                or type(slab.get('thickness')) not in (int, float)
+                or slab['thickness'] not in (0.25, 0.5, 0.75)
+                or slab.get('side', 'min') not in ('min', 'max')):
+            raise ValueError('slabs: colored palette keys, x/y, quarter thickness and min/max side')
     layers = obj.get('layers')
     if not isinstance(layers,list):
         raise ValueError('layers must be an array')
@@ -65,9 +125,17 @@ def parse_voxels(raw):
                     voxels[x,y,z] = palette[key].lower()
                     if heights.get(key, 1) != 1:
                         voxels.heights[x,y,z] = int(heights[key]*4)
+                    elif key in slabs:
+                        slab = slabs[key]
+                        voxels.slabs[x, y, z] = ('xy'.index(slab['axis']),
+                                                int(slab['thickness'] * 4),
+                                                slab.get('side', 'min') == 'max')
     return tuple(size), voxels
 
 def surface_faces(voxels):
+    if getattr(voxels, 'slabs', {}):
+        yield from _slab_surface_faces(voxels)
+        return
     heights = getattr(voxels, 'heights', {})
     for (x,y,z), color in voxels.items():
         height = heights.get((x,y,z), 4)
@@ -88,6 +156,42 @@ def surface_faces(voxels):
                 if low >= high:
                     continue
             yield (dx,dy,dz), tuple((x+a,y+b,z+(high if c else low)/4) for a,b,c in corners), color
+
+def _slab_surface_faces(voxels):
+    """Emit visible rectangular portions of box faces, subtracting adjacent boxes."""
+    for cell, color in voxels.items():
+        low, high = cell_quarter_bounds(voxels, cell)
+        for normal, corners in DIRECTIONS:
+            axis = next(i for i, n in enumerate(normal) if n)
+            u, v = (i for i in range(3) if i != axis)
+            positive = normal[axis] > 0
+            plane = high[axis] if positive else low[axis]
+            rectangles = [(low[u], low[v], high[u], high[v])]
+            neighbor = tuple(p + n for p, n in zip(cell, normal))
+            if neighbor in voxels:
+                other_low, other_high = cell_quarter_bounds(voxels, neighbor)
+                if plane == (other_low[axis] if positive else other_high[axis]):
+                    a, b = max(low[u], other_low[u]), max(low[v], other_low[v])
+                    c, d = min(high[u], other_high[u]), min(high[v], other_high[v])
+                    if a < c and b < d:
+                        rectangles = [
+                            (low[u], low[v], a, high[v]),
+                            (c, low[v], high[u], high[v]),
+                            (a, low[v], c, b),
+                            (a, d, c, high[v]),
+                        ]
+            for a, b, c, d in rectangles:
+                if a >= c or b >= d:
+                    continue
+                points = []
+                for corner in corners:
+                    point = [0, 0, 0]
+                    point[axis] = plane
+                    point[u] = c if corner[u] else a
+                    point[v] = d if corner[v] else b
+                    points.append(tuple(p / 4 for p in point))
+                yield normal, tuple(points), color
+
 
 def export_obj(path, voxels):
     path = Path(path)

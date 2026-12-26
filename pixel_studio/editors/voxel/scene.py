@@ -352,9 +352,10 @@ class SceneMixin:
             rotated = VoxelMap()
             for (x, y, z), color in obj['voxels'].items():
                 cell = (d - 1 - y, x, z)
-                rotated[cell] = color
-                if (x, y, z) in obj['voxels'].heights:
-                    rotated.heights[cell] = obj['voxels'].heights[x, y, z]
+                rotated.copy_cell(obj['voxels'], (x, y, z), cell)
+                if cell in rotated.slabs:
+                    axis, quarters, positive = rotated.slabs[cell]
+                    rotated.slabs[cell] = (1 - axis, quarters, not positive if axis == 1 else positive)
             x, y, z = obj['offset']
             rotated_objects[index] = dict(obj, size=(d, w, h), voxels=rotated,
                                           offset=(origin[0] - (y - origin[1]) - d + 1,
@@ -380,9 +381,6 @@ class SceneMixin:
         for obj in self.scene_objects:
             for cell, color in obj['voxels'].items():
                 position = tuple(cell[i] + obj['offset'][i] for i in range(3))
-                result[position] = color
-                result.heights.pop(position, None)
-                if cell in obj['voxels'].heights:
-                    result.heights[position] = obj['voxels'].heights[cell]
+                result.copy_cell(obj['voxels'], cell, position)
         return result
 

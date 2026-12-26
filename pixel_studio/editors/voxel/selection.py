@@ -26,16 +26,12 @@ from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 from pixel_studio.core.localization import tr
 from pixel_studio.projects.bounds import contains
 from .bounds import world_cells
+from .model import cell_bounds
 from .transforms import extrude_selection, move_selection, paste_near_selection
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
 
 class SelectionMixin:
-    def show_selection_modes(self):
-        self.select_edit_tool('select')
-        button=self.tool_buttons['select']
-        self.selection_menu.tk_popup(button.winfo_rootx()+button.winfo_width(),button.winfo_rooty())
-
     def set_selection_mode(self,mode):
         self.selection_mode=mode
         self.select_edit_tool('select')
@@ -86,7 +82,8 @@ class SelectionMixin:
         for cell in self.voxels:
             if layer!='Все' and cell[2]!=int(layer):
                 continue
-            center=(cell[0]+.5,cell[1]+.5,cell[2]+self.voxels.heights.get(cell,4)/8)
+            low, high = cell_bounds(self.voxels, cell)
+            center = tuple((a + b) / 2 for a, b in zip(low, high))
             rel=tuple(center[i]-self.size[i]/2-camera[i] for i in range(3))
             depth=-sum(rel[i]*view[i] for i in range(3))
             if depth<=.01:

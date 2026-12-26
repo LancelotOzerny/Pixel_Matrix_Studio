@@ -1,0 +1,225 @@
+"""Always-visible options for the active voxel tool."""
+
+import tkinter as tk
+from tkinter import ttk
+
+from PIL import Image, ImageDraw, ImageTk
+
+from pixel_studio.core.localization import tr
+from pixel_studio.ui import theme
+from pixel_studio.ui.panels.palette import Tooltip
+
+
+HEIGHTS = ('1', '0.75', '0.5', '0.25')
+PENCIL_TOOLS = frozenset(HEIGHTS)
+
+
+def _slab_icon(master, axis, thickness):
+    """Small original isometric pictogram, matching the editor's voxel geometry."""
+    factor = 3
+    image = Image.new('RGBA', (28 * factor, 28 * factor))
+    draw = ImageDraw.Draw(image)
+    top = [1.0, 1.0, 1.0]
+    top[axis] = float(thickness)
+
+    def project(p):
+        x, y, z = p
+        return ((14 + (x - y) * 10) * factor, (16 + (x + y) * 5 - z * 12) * factor)
+
+    x, y, z = top
+    faces = (
+        ([(x, 0, 0), (x, y, 0), (x, y, z), (x, 0, z)], '#8795a9'),
+        ([(0, y, 0), (0, y, z), (x, y, z), (x, y, 0)], '#5c6e86'),
+        ([(0, 0, z), (x, 0, z), (x, y, z), (0, y, z)], '#c5d0df'),
+    )
+    for corners, color in faces:
+        points = [project(p) for p in corners]
+        draw.polygon(points, fill=color)
+        draw.line([*points, points[0]], fill=theme.TEXT, width=factor)
+    return ImageTk.PhotoImage(image.resize((28, 28), Image.Resampling.LANCZOS), master=master)
+
+
+class VoxelToolOptions(ttk.Frame):
+    """Controls are reused on tool changes; compact groups wrap on narrow windows."""
+
+    def __init__(self, master, editor):
+        super().__init__(master, style='Card.TFrame', padding=(7, 4))
+        self.editor = editor
+        self._groups = []
+        self._layout_signature = None
+        self._layout_job = None
+        self._syncing = False
+        self.title = ttk.Label(self, style='CardTitle.TLabel')
+        self.brush_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        ttk.Label(self.brush_group, text=tr('voxel_tools.brush_size'),
+                  style='Card.TLabel').pack(side='left', padx=(0, 5))
+        self.brush_value = tk.StringVar(master=self, value='1')
+        validation = (self.register(self._valid_brush_input), '%P')
+        self.brush_input = ttk.Spinbox(self.brush_group, from_=1, to=50, width=3,
+                                       textvariable=self.brush_value, validate='key',
+                                       validatecommand=validation)
+        self.brush_input.pack(side='left')
+        self.brush_input.bind('<Return>', self._finish_brush)
+        self.brush_input.bind('<FocusOut>', self._finish_brush)
+        self.brush_suffix = ttk.Label(self.brush_group, style='Card.TLabel', width=4)
+        self.brush_suffix.pack(side='left', padx=(3, 0))
+        self.brush_value.trace_add('write', self._brush_changed)
+
+        self.orientation_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        ttk.Label(self.orientation_group, text=tr('voxel_tools.slab_orientation'),
+                  style='Card.TLabel').pack(side='left', padx=(0, 5))
+        self.axis_buttons = {}
+        for axis, key in ((2, 'z'), (0, 'x'), (1, 'y')):
+            button = ttk.Button(self.orientation_group, style='ToolOption.TButton',
+                                text=tr('voxel_tools.axis_' + key), width=2,
+                                command=lambda a=axis: editor.choose_pencil_axis(a))
+            button.pack(side='left', padx=(0, 2))
+            self.axis_buttons[axis] = button
+            Tooltip(button, tr('voxel_tools.axis_hint_' + key))
+
+        self.shape_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        self.shape_buttons = {}
+        for height in HEIGHTS:
+            button = ttk.Button(self.shape_group, style='ToolOption.TButton',
+                                text=height.removeprefix('0'), compound='left', width=3,
+                                command=lambda h=height: editor.choose_height(h))
+            button.pack(side='left', padx=(0, 2))
+            self.shape_buttons[height] = button
+            Tooltip(button, tr('voxel_tools.thickness', value=height))
+        self._icons = {}
+        self._icon_axis = None
+
+        self.selection_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        self.selection_buttons = {}
+        for mode in ('brush', 'area'):
+            button = ttk.Button(self.selection_group, text=tr('voxel_tools.' + mode), width=7,
+                                style='ToolOption.TButton',
+                                command=lambda m=mode: editor.set_selection_mode(m))
+            button.pack(side='left', padx=(0, 3))
+            self.selection_buttons[mode] = button
+        self.hint = ttk.Label(self, style='Card.TLabel')
+        self.template_button = ttk.Button(self, text=tr('voxel_tools.choose_template'),
+                                          command=lambda: editor.show_templates(self.template_button),
+                                          style='ToolOption.TButton')
+        self.bind('<Configure>', lambda event: self._layout(event.width), add='+')
+
+    @staticmethod
+    def _valid_brush_input(value):
+        return value == '' or value.isascii() and value.isdigit() and len(value) <= 2 and int(value) <= 50
+
+    def _brush_changed(self, *_):
+        if self._syncing:
+            return
+        raw = self.brush_value.get()
+        if raw.isascii() and raw.isdigit() and 1 <= int(raw) <= 50:
+            self.editor.set_brush_size(int(raw))
+            self.brush_suffix.configure(text=f'× {int(raw)}')
+
+    def _finish_brush(self, event=None):
+        self.brush_value.set(str(self.editor.current_brush_size()))
+        if event is not None and event.keysym == 'Return':
+            self.editor.canvas.focus_set()
+            return 'break'
+
+    @staticmethod
+    def _selected(button, selected):
+        button.configure(style='Selected.ToolOption.TButton' if selected else 'ToolOption.TButton')
+
+    def refresh_theme(self):
+        self._icon_axis = None
+        self._refresh_icons()
+
+    def _refresh_icons(self):
+        axis = self.editor.pencil_axis
+        if self._icon_axis == axis:
+            return
+        self._icons = {height: _slab_icon(self, axis, height) for height in HEIGHTS}
+        for height, button in self.shape_buttons.items():
+            button.configure(image=self._icons[height])
+        self._icon_axis = axis
+
+    def refresh(self):
+        tool = self.editor.edit_tool.get()
+        active = 'pencil' if tool in PENCIL_TOOLS else tool
+        if not self.editor.is_edit_mode():
+            active = 'object'
+        self.title.configure(text=tr('voxel_tools.' + active))
+        groups = [self.title]
+
+        if active in ('pencil', 'erase', 'paint'):
+            self._syncing = True
+            size = self.editor.current_brush_size(tool)
+            self.brush_value.set(str(size))
+            self.brush_suffix.configure(text=f'× {size}')
+            self._syncing = False
+            groups.append(self.brush_group)
+            if active == 'pencil':
+                self._refresh_icons()
+                for axis, button in self.axis_buttons.items():
+                    self._selected(button, axis == self.editor.pencil_axis)
+                for height, button in self.shape_buttons.items():
+                    self._selected(button, height == self.editor.pencil_height)
+                groups.extend((self.orientation_group, self.shape_group))
+        elif active == 'select':
+            for mode, button in self.selection_buttons.items():
+                self._selected(button, mode == self.editor.selection_mode)
+            groups.append(self.selection_group)
+        elif active == 'extrude':
+            self.hint.configure(text=tr('voxel_tools.extrude_hint'))
+            groups.append(self.hint)
+        elif active == 'template':
+            groups.append(self.template_button)
+        elif active == 'object':
+            self.hint.configure(text=tr('voxel_tools.object_hint'))
+            groups.append(self.hint)
+
+        if groups != self._groups:
+            for group in self._groups:
+                group.place_forget()
+            self._groups = groups
+            self._layout_signature = None
+        self._layout(max(1, self.winfo_width()))
+        if self._layout_job is None:
+            self._layout_job = self.after_idle(self._layout_idle)
+
+    def _layout_idle(self):
+        self._layout_job = None
+        self._layout(self.winfo_width())
+
+    def destroy(self):
+        if self._layout_job is not None:
+            self.after_cancel(self._layout_job)
+            self._layout_job = None
+        super().destroy()
+
+    def _layout(self, width):
+        # Wrap intact groups, not individual buttons; the row remains accessible
+        # while the user resizes or docks another panel.
+        if not self._groups:
+            return
+        available = max(1, width - 18)
+        rows = [[]]
+        used = 0
+        for group in self._groups:
+            w = group.winfo_reqwidth()
+            h = group.winfo_reqheight()
+            if rows[-1] and used + w > available:
+                rows.append([])
+                used = 0
+            rows[-1].append((group, w, h))
+            used += w + 8
+        placements = []
+        y = 0
+        for row in rows:
+            height = max(h for _, _, h in row)
+            x = 0
+            for group, w, h in row:
+                placements.append((group, x, y + (height - h) // 2, w, h))
+                x += w + 8
+            y += height + 3
+        signature = tuple(placements)
+        if signature != self._layout_signature:
+            self._layout_signature = signature
+            self.configure(height=y + 9)
+            for group, x, y, w, h in placements:
+                group.place(x=x, y=y, width=w, height=h)
