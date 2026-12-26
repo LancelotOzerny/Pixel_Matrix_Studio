@@ -371,10 +371,61 @@ class SettingsMixin:
             if result is None:
                 self.after(500, poll)
                 return
-            button.state(['!disabled'])
-            status.configure(text=tr('ai.github_login_ok' if result == 0 else 'ai.github_login_error'))
+            if result == 0:
+                self._verify_github_login(button, status)
+            else:
+                button.state(['!disabled'])
+                status.configure(text=tr('ai.github_login_error'))
 
         self.after(500, poll)
+
+    def _verify_github_login(self, button, status):
+        # A successful CLI exit is not proof that the SDK can use the account.
+        # Run the same auth and model checks as an actual editor request.
+        window = self.settings_window
+        results = Queue()
+        started = time.monotonic()
+        current_stage = tr('ai.copilot_prepare')
+        status.configure(text=current_stage)
+
+        def verify():
+            try:
+                provider = create_provider('GitHub Copilot', 'auto')
+                models = provider.list_models(progress=lambda stage: results.put(('progress', stage)))
+                results.put(('done', len(models)))
+            except AgentError as exc:
+                results.put(('error', str(exc)))
+            except Exception:
+                results.put(('error', tr('ai.error')))
+
+        def poll():
+            nonlocal current_stage
+            if self.settings_window is not window or not button.winfo_exists():
+                return
+            try:
+                while True:
+                    kind, value = results.get_nowait()
+                    if kind != 'progress':
+                        break
+                    current_stage = value
+            except Empty:
+                if time.monotonic() - started >= 230:
+                    status.configure(text=tr('ai.request_timeout'))
+                    button.state(['!disabled'])
+                    return
+                status.configure(text=tr('ai.elapsed', status=current_stage,
+                                         seconds=int(time.monotonic() - started)))
+                self.after(100, poll)
+                return
+            button.state(['!disabled'])
+            if kind == 'done':
+                status.configure(text=tr('ai.github_login_ok', count=value) if value
+                                 else tr('ai.github_login_no_models'))
+            else:
+                status.configure(text=value)
+
+        Thread(target=verify, daemon=True).start()
+        self.after(100, poll)
 
     def _load_ai_models(self, choice, button, status, variable, provider_name):
         key = self._settings_ai_key.get().strip()

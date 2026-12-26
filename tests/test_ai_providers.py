@@ -2,6 +2,7 @@ import asyncio
 import base64
 from io import BytesIO
 from pathlib import Path
+import os
 from queue import Queue
 from tempfile import TemporaryDirectory
 import time
@@ -16,8 +17,9 @@ from PIL import Image
 from pixel_studio.ai.client import AgentError, AgentSession, OpenAIProvider
 from pixel_studio.ai.providers import (CopilotAgentSession, CopilotProvider, OllamaProvider, create_provider,
                                       create_session, launch_copilot_login, _prepare_copilot_runtime,
-                                      _auto_copilot_model, _copilot_error)
+                                      _auto_copilot_model, _copilot_error, _copilot_client, _copilot_home)
 from pixel_studio.ui.panels.ai_agent import AgentPanel, AgentJob, Conversation
+from pixel_studio.ui.dialogs.settings import SettingsMixin
 from pixel_studio.core.localization import tr
 from test_ai_agent import pixel_draft
 
@@ -76,6 +78,71 @@ class ProviderTests(unittest.TestCase):
              patch('pixel_studio.ai.providers.subprocess.Popen') as popen:
             launch_copilot_login()
         self.assertEqual(popen.call_args.args[0], ['/usr/bin/copilot', 'login', '--web-flow'])
+        self.assertEqual(popen.call_args.kwargs['env']['COPILOT_HOME'], str(_copilot_home()))
+
+    def test_copilot_client_can_reuse_cli_keychain(self):
+        module = ModuleType('copilot')
+        module.CopilotClient = MagicMock()
+        module.RuntimeConnection = MagicMock()
+        with TemporaryDirectory() as home, TemporaryDirectory() as workspace, \
+             patch.dict(os.environ, {'COPILOT_HOME': home}), \
+             patch.dict(sys.modules, {'copilot': module}):
+            _copilot_client('/runtime', workspace)
+            module.RuntimeConnection.for_spawned_stdio.assert_called_once_with(
+                path='/runtime', base_directory=str(Path(home).resolve()), working_directory=workspace)
+        self.assertEqual(module.CopilotClient.call_args.kwargs['mode'], 'coding-agent')
+        self.assertTrue(module.CopilotClient.call_args.kwargs['github']['use_logged_in_user'])
+
+    def test_copilot_model_list_requires_sdk_authentication(self):
+        client = MagicMock()
+        client.start = AsyncMock()
+        client.stop = AsyncMock()
+        client.get_auth_status = AsyncMock(return_value=SimpleNamespace(is_authenticated=False))
+        client.list_models = AsyncMock()
+        with patch('pixel_studio.ai.providers._prepare_copilot_runtime', new=AsyncMock(return_value='/runtime')), \
+             patch('pixel_studio.ai.providers._copilot_client', return_value=client):
+            with self.assertRaisesRegex(AgentError, 'SDK не видит авторизацию'):
+                CopilotProvider('auto').list_models()
+            client.list_models.assert_not_awaited()
+            client.get_auth_status.return_value = SimpleNamespace(is_authenticated=True)
+            client.list_models.return_value = [
+                SimpleNamespace(id='vision', capabilities=SimpleNamespace(supports=SimpleNamespace(vision=True)))]
+            self.assertEqual(CopilotProvider('auto').list_models(), ['vision'])
+        self.assertEqual(client.stop.await_count, 2)
+
+    def test_cli_exit_only_starts_sdk_verification(self):
+        dialog = MagicMock()
+        button = MagicMock()
+        status = MagicMock()
+        process = MagicMock()
+        process.poll.return_value = 0
+        with patch('pixel_studio.ui.dialogs.settings.launch_copilot_login', return_value=process):
+            SettingsMixin._login_github(dialog, button, status)
+            dialog.after.call_args.args[1]()
+        dialog._verify_github_login.assert_called_once_with(button, status)
+        self.assertEqual(status.configure.call_args.kwargs['text'], tr('ai.github_login_wait'))
+        button.state.assert_called_once_with(['disabled'])
+
+    def test_login_feedback_reflects_sdk_verification(self):
+        for result, text in [(['vision'], tr('ai.github_login_ok', count=1)),
+                             ([], tr('ai.github_login_no_models')),
+                             (AgentError('SDK не видит авторизацию'), 'SDK не видит авторизацию')]:
+            with self.subTest(result=result):
+                dialog = MagicMock()
+                button = MagicMock()
+                status = MagicMock()
+                provider = MagicMock()
+                if isinstance(result, Exception):
+                    provider.list_models.side_effect = result
+                else:
+                    provider.list_models.return_value = result
+                with patch('pixel_studio.ui.dialogs.settings.create_provider', return_value=provider), \
+                     patch('pixel_studio.ui.dialogs.settings.Thread') as thread:
+                    thread.side_effect = lambda target, daemon: SimpleNamespace(start=target)
+                    SettingsMixin._verify_github_login(dialog, button, status)
+                    dialog.after.call_args.args[1]()
+                self.assertEqual(status.configure.call_args.kwargs['text'], text)
+                button.state.assert_called_once_with(['!disabled'])
 
     def test_copilot_editor_only_and_screenshot_attachment(self):
         original, draft = pixel_draft()
@@ -127,6 +194,21 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(kwargs['tools']['excluded_tools'], ['builtin:*', 'mcp:*'])
         self.assertTrue(all(name.startswith('custom:') for name in kwargs['tools']['available_tools']))
         self.assertFalse(kwargs['enable_config_discovery'])
+        self.assertEqual(kwargs['working_directory'], kwargs['config_directory'])
+        self.assertFalse(Path(kwargs['working_directory']).exists())
+        self.assertFalse(kwargs['hooks']['enable_host_hooks'])
+        self.assertFalse(kwargs['hooks']['enable_repository_hooks'])
+        self.assertFalse(kwargs['git']['enable_host_git_operations'])
+        self.assertTrue(kwargs['instructions']['skip_custom_instructions'])
+        self.assertFalse(kwargs['instructions']['on_demand_discovery'])
+        self.assertFalse(kwargs['skills']['enabled'])
+        self.assertFalse(kwargs['extensions']['enabled'])
+        self.assertFalse(kwargs['state']['memory']['enabled'])
+        self.assertFalse(kwargs['state']['enable_cross_session_store'])
+        self.assertFalse(kwargs['github']['telemetry_enabled'])
+        self.assertFalse(kwargs['tools']['manage_schedule_enabled'])
+        self.assertFalse(kwargs['tools']['search']['enabled'])
+        self.assertEqual(kwargs['mcp']['servers'], {})
         self.assertTrue(kwargs['events']['streaming'])
         self.assertIn(tr('ai.copilot_prepare'), progress)
         self.assertIn(tr('ai.copilot_auth'), progress)

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -185,13 +186,18 @@ class OllamaProvider:
         return {'status': 'completed', 'output': output}
 
 
+def _copilot_home():
+    return Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot').expanduser().resolve()
+
+
 def launch_copilot_login():
     """Official CLI web authentication; no tokens are handled by the editor."""
     executable = shutil.which('copilot')
     if not executable:
         raise AgentError('Установите GitHub Copilot CLI и добавьте copilot в PATH, затем повторите вход.')
     return subprocess.Popen([executable, 'login', '--web-flow'], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={**os.environ, 'COPILOT_HOME': str(_copilot_home())})
 
 
 def _check_copilot_sdk():
@@ -246,16 +252,19 @@ async def _prepare_copilot_runtime(progress):
     raise AgentError(f'GitHub Copilot: не удалось подготовить runtime. Выполните {COPILOT_RUNTIME_INSTALL} в терминале.')
 
 
-def _copilot_client(runtime_path):
+def _copilot_client(runtime_path, working_directory):
     # Use the verified, SDK-matched executable explicitly: no hidden download or native
     # runtime loading in the editor process, and no dependency on the installed CLI version.
     try:
         from copilot import CopilotClient, RuntimeConnection
     except ImportError:
         raise AgentError(f'GitHub Copilot: установите SDK: {COPILOT_INSTALL}') from None
-    home = Path(os.environ.get('COPILOT_HOME') or Path.home() / '.copilot').expanduser().resolve()
-    return CopilotClient(mode='empty', runtime=RuntimeConnection.for_spawned_stdio(
-        path=runtime_path, base_directory=str(home)), github={'use_logged_in_user': True})
+    # SDK 2.0.16's empty mode sets COPILOT_DISABLE_KEYTAR=1, preventing
+    # reuse of CLI browser login credentials. Use the authenticated runtime
+    # mode and explicitly restrict every editor session below instead.
+    return CopilotClient(mode='coding-agent', runtime=RuntimeConnection.for_spawned_stdio(
+        path=runtime_path, base_directory=str(_copilot_home()), working_directory=working_directory),
+        github={'use_logged_in_user': True}, plugins={'builtin_directories': []})
 
 
 def _copilot_error(stage, error=None, *, status=None, category=None):
@@ -291,7 +300,7 @@ async def _copilot_stage(stage, operation, progress, timeout=COPILOT_STAGE_TIMEO
 async def _vision_models(client, progress):
     auth = await _copilot_stage(tr('ai.copilot_auth'), client.get_auth_status(), progress)
     if not auth.is_authenticated:
-        raise AgentError('GitHub Copilot: сначала войдите в аккаунт через настройки AI Agent.')
+        raise AgentError(tr('ai.github_auth_missing'))
     models = await _copilot_stage(tr('ai.copilot_models'), client.list_models(), progress)
     return sorted({model.id for model in models if model.id != 'auto'
                    and getattr(getattr(getattr(model, 'capabilities', None), 'supports', None), 'vision', False)})
@@ -335,17 +344,18 @@ class CopilotProvider:
         async def load():
             runtime_path = await _prepare_copilot_runtime(progress)
             progress(tr('ai.copilot_start'))
-            try:
-                client = _copilot_client(runtime_path)
-            except AgentError:
-                raise
-            except Exception as exc:
-                raise _copilot_error(tr('ai.copilot_start'), exc) from None
-            try:
-                await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
-                return await _vision_models(client, progress)
-            finally:
-                await _stop_copilot(client)
+            with TemporaryDirectory(prefix='pixel-studio-copilot-') as workspace:
+                try:
+                    client = _copilot_client(runtime_path, workspace)
+                except AgentError:
+                    raise
+                except Exception as exc:
+                    raise _copilot_error(tr('ai.copilot_start'), exc) from None
+                try:
+                    await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
+                    return await _vision_models(client, progress)
+                finally:
+                    await _stop_copilot(client)
         try:
             return asyncio.run(asyncio.wait_for(load(), timeout))
         except AgentError:
@@ -396,8 +406,14 @@ class CopilotAgentSession:
     async def _run(self, draft, history, prompt, attachments, prefix, suffix, cancel, progress, on_image):
         runtime_path = await _prepare_copilot_runtime(progress)
         progress(tr('ai.copilot_start'))
-        client = _copilot_client(runtime_path)
+        with TemporaryDirectory(prefix='pixel-studio-copilot-') as workspace:
+            return await self._run_in_workspace(runtime_path, workspace, draft, history, prompt,
+                                                attachments, prefix, suffix, cancel, progress, on_image)
+
+    async def _run_in_workspace(self, runtime_path, workspace, draft, history, prompt, attachments,
+                                prefix, suffix, cancel, progress, on_image):
         from copilot.tools import Tool, ToolResult, ToolBinaryResult
+        client = _copilot_client(runtime_path, workspace)
         session = None
         calls = 0
         limit_hit = False
@@ -494,10 +510,26 @@ class CopilotAgentSession:
                                                 parameters=tool['parameters'], handler=handle, skip_permission=True)
                                            for tool in definitions],
                            'available_tools': ['custom:' + tool['name'] for tool in definitions],
-                           'excluded_tools': ['builtin:*', 'mcp:*']},
+                           'excluded_tools': ['builtin:*', 'mcp:*'],
+                           'manage_schedule_enabled': False, 'search': {'enabled': False}},
                     inference={'allow_multiple_tool_calls': False},
-                    enable_config_discovery=False, state={'enable_cross_session_store': False},
-                    mcp={'servers': {}}, skills={'enabled': False}, events={'streaming': True}),
+                    working_directory=workspace, config_directory=workspace,
+                    enable_config_discovery=False,
+                    hooks={'enable_repository_hooks': False, 'enable_host_hooks': False, 'directories': []},
+                    git={'enable_host_git_operations': False, 'coauthor_enabled': False},
+                    instructions={'skip_custom_instructions': True, 'on_demand_discovery': False,
+                                  'include_additional_directories': False, 'directories': []},
+                    agents={'included_builtin_agents': [], 'definitions': [], 'local_discovery_only': True,
+                            'directories': []},
+                    skills={'enabled': False, 'included_builtin_skills': [], 'directories': []},
+                    mcp={'servers': {}, 'oauth_token_storage': 'in-memory'},
+                    state={'enable_cross_session_store': False, 'skip_embedding_retrieval': True,
+                           'embedding_cache_storage': 'in-memory', 'memory': {'enabled': False}},
+                    github={'telemetry_enabled': False},
+                    extensions={'enabled': False}, plugins={'directories': []},
+                    experiments={'enable_experimental_mode': False},
+                    filesystem={'track_file_changes': False, 'additional_directories': []},
+                    events={'streaming': True}),
                 progress)
             session.on(handle_event)
             context = draft.summary()
