@@ -106,7 +106,7 @@ class HierarchyMixin:
                 cy = y + row_height // 2
                 is_group = child_index is None
                 if (is_group and self.selected_group == group_index or
-                        not is_group and self.selected_group is None and child_index == self.active_object):
+                        not is_group and self.selected_group is None and child_index in self.selected_objects):
                     tree.create_rectangle(1, y + 1, width - 2, y + row_height - 1,
                                           fill='#3c2b1d', outline=ACCENT_HOVER)
                 indent = depth * 20
@@ -162,7 +162,7 @@ class HierarchyMixin:
             if rename_entry is not None:
                 return 'break'
             node = self.hierarchy_selection()
-            if node is None:
+            if node is None or (self.selected_group is None and len(self.selected_objects) > 1):
                 return 'break'
             kind, index = node
             group = index if kind == 'group' else self.scene_objects[index]['group']
@@ -206,10 +206,24 @@ class HierarchyMixin:
                 else:
                     expanded.add(group_index)
             elif child_index is not None:
-                self.activate_scene_object(child_index)
+                if event.state & 1:
+                    ordered = [child for _, child, _, _ in visible_rows if child is not None]
+                    anchor = self.scene_selection_anchor
+                    if anchor not in ordered:
+                        anchor = child_index
+                    a, b = sorted((ordered.index(anchor), ordered.index(child_index)))
+                    indices = set(ordered[a:b+1])
+                    if event.state & 4:
+                        indices.update(self.selected_objects)
+                    self.select_scene_objects(indices, child_index, anchor)
+                elif event.state & 4:
+                    indices = self.selected_objects ^ {child_index}
+                    self.select_scene_objects(indices, child_index if child_index in indices else None)
+                else:
+                    self.activate_scene_object(child_index)
             else:
                 self.select_scene_group(group_index)
-            if event.x < tree.winfo_width() - 30 and not (child_index is None and event.x <= 20 + depth * 20):
+            if not event.state & 5 and event.x < tree.winfo_width() - 30 and not (child_index is None and event.x <= 20 + depth * 20):
                 drag_source = ('group', group_index) if child_index is None else ('object', child_index)
                 drag_start = (event.x, event.y)
             redraw()
@@ -222,7 +236,7 @@ class HierarchyMixin:
                     return 'break'
                 if child is None:
                     self.select_scene_group(group)
-                else:
+                elif child not in self.selected_objects:
                     self.activate_scene_object(child)
                 self.focus_scene_selection()
             return 'break'
@@ -252,7 +266,7 @@ class HierarchyMixin:
                 group, child, _, _ = visible_rows[index]
                 if child is None:
                     self.select_scene_group(group)
-                else:
+                elif child not in self.selected_objects or self.selected_group is not None:
                     self.activate_scene_object(child)
             else:
                 group = self.selected_group if self.selected_group is not None else (
@@ -265,7 +279,13 @@ class HierarchyMixin:
             menu.add_command(label='Создать группу', command=lambda: self.create_scene_group(group))
             menu.add_separator()
             state = 'normal' if self.hierarchy_selection() is not None else 'disabled'
-            menu.add_command(label='Переименовать', accelerator='F2', command=start_rename, state=state)
+            count = len(self.selected_scene_indices())
+            if self.selected_group is None and count > 1:
+                menu.add_command(label='Объединить', command=self.merge_scene_selection)
+            else:
+                menu.add_command(label='Переименовать', accelerator='F2', command=start_rename, state=state)
+            menu.add_command(label='Экспорт отдельной модели…', command=self.export_scene_selection,
+                             state='normal' if count else 'disabled')
             menu.add_command(label='Дублировать', accelerator='Ctrl+D', command=self.duplicate_scene_node, state=state)
             menu.add_command(label='Удалить', accelerator='Delete', command=self.delete_scene_node, state=state)
             menu.add_separator()

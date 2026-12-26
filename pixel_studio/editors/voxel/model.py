@@ -17,7 +17,7 @@ class VoxelMap(dict):
     def __init__(self):
         super().__init__()
         self.heights = {}
-        # Vertical slabs: (axis, number of quarters, positive-side anchor).
+        # Anchored slabs: (axis, number of quarters, positive-side anchor).
         self.slabs = {}
 
     def copy_cell(self, source, cell, destination):
@@ -35,7 +35,7 @@ class VoxelMap(dict):
         self.heights.pop(cell, None)
         self.slabs.pop(cell, None)
         if quarters < 4:
-            if axis == 2:
+            if axis == 2 and not positive:
                 self.heights[cell] = quarters
             else:
                 self.slabs[cell] = (axis, quarters, bool(positive))
@@ -98,11 +98,12 @@ def parse_voxels(raw):
         raise ValueError('slabs must be an object')
     for key, slab in slabs.items():
         if (key not in palette or palette[key] is None or key in heights
-                or not isinstance(slab, dict) or slab.get('axis') not in ('x', 'y')
+                or not isinstance(slab, dict) or slab.get('axis') not in ('x', 'y', 'z')
                 or type(slab.get('thickness')) not in (int, float)
                 or slab['thickness'] not in (0.25, 0.5, 0.75)
-                or slab.get('side', 'min') not in ('min', 'max')):
-            raise ValueError('slabs: colored palette keys, x/y, quarter thickness and min/max side')
+                or slab.get('side', 'min') not in ('min', 'max')
+                or (slab['axis'] == 'z' and slab.get('side') != 'max')):
+            raise ValueError('slabs: colored palette keys, x/y/z, quarter thickness and min/max side')
     layers = obj.get('layers')
     if not isinstance(layers,list):
         raise ValueError('layers must be an array')
@@ -127,9 +128,9 @@ def parse_voxels(raw):
                         voxels.heights[x,y,z] = int(heights[key]*4)
                     elif key in slabs:
                         slab = slabs[key]
-                        voxels.slabs[x, y, z] = ('xy'.index(slab['axis']),
-                                                int(slab['thickness'] * 4),
-                                                slab.get('side', 'min') == 'max')
+                        voxels.set_shape((x, y, z), 'xyz'.index(slab['axis']),
+                                         int(slab['thickness'] * 4),
+                                         slab.get('side', 'min') == 'max')
     return tuple(size), voxels
 
 def surface_faces(voxels):

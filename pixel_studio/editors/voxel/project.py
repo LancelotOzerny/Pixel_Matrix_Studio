@@ -125,6 +125,8 @@ class VoxelProjectMixin:
         self.canvas_bounds = bounds
         self.scene_objects = objects
         self.active_object = 0 if objects else None
+        self.selected_objects = {0} if objects else set()
+        self.scene_selection_anchor = self.active_object
         obj = objects[0] if objects else dict(size=(1, 1, 1), voxels=VoxelMap(),
                                                offset=(0, 0, 0), undo=[], redo=[])
         self.size, self.voxels = obj['size'], obj['voxels']
@@ -185,3 +187,32 @@ class VoxelProjectMixin:
             except OSError as e:
                 messagebox.showerror('OBJ',str(e),parent=self)
 
+
+
+    def export_scene_selection(self):
+        indices = self.selected_scene_indices()
+        if not indices:
+            return False
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension='.obj',
+            initialfile=self.scene_objects[self.active_object]['name'] if self.active_object in indices else 'model',
+            filetypes=[('OBJ', '*.obj'), ('JSON', '*.json')])
+        if not path:
+            return False
+        try:
+            geometry = self.scene_geometry(indices)
+            if not geometry:
+                return False
+            if Path(path).suffix.lower() == '.json':
+                size, voxels, _ = normalize_with_shift(geometry)
+                save_json(versioned(model_data(size, voxels), '3D'), Path(path))
+            else:
+                origin = tuple(min(p[i] for p in geometry) for i in range(3))
+                local = VoxelMap()
+                for cell in geometry:
+                    local.copy_cell(geometry, cell, tuple(cell[i] - origin[i] for i in range(3)))
+                export_obj(path, local)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Экспорт модели', str(exc), parent=self)
+            return False
+        return True

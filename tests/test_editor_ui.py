@@ -270,6 +270,103 @@ class EditorUITests(unittest.TestCase):
         self.assertTrue(voxel._faces)
         self.assertFalse(self.errors)
 
+    def test_voxel_hierarchy_multiselect_copy_merge_export_and_delete(self):
+        from pixel_studio.voxel import parse_voxels
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        if voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.create_scene_object(0)
+        voxel.create_scene_object(0)
+        voxel.create_scene_object(1)
+        self.app.update()
+        tree = voxel.hierarchy_tree
+        # First group row, three object rows, second group row, one object row.
+        def click(row, state=0):
+            tree.event_generate('<Button-1>', x=65, y=row * 30 + 15, state=state)
+            tree.event_generate('<ButtonRelease-1>', x=65, y=row * 30 + 15, state=state)
+            self.app.update()
+        click(1)
+        click(3, 1)
+        self.assertEqual(voxel.selected_objects, {0, 1, 2})
+        click(2, 4)
+        self.assertEqual(voxel.selected_objects, {0, 2})
+        click(5, 4)
+        self.assertEqual(voxel.selected_objects, {0, 2, 3})
+        voxel.focus_scene_selection(immediate=True)
+        voxel.draw()
+        self.assertEqual(len(voxel.canvas.find_withtag('object_selection')), 36)
+        tree.event_generate('<Button-3>', x=65, y=105, rootx=100, rooty=100)
+        self.app.update()
+        menu = next(child for child in tree.winfo_children() if isinstance(child, tk.Menu))
+        self.assertEqual(voxel.selected_objects, {0, 2, 3})
+        labels = [menu.entrycget(i, 'label') for i in range(menu.index('end') + 1)
+                  if menu.type(i) != 'separator']
+        self.assertIn('Объединить', labels)
+        self.assertIn('Экспорт отдельной модели…', labels)
+        menu.unpost()
+        menu.grab_release()
+        export_path = self.path.with_name('selection.json')
+        with patch('pixel_studio.editors.voxel.project.filedialog.asksaveasfilename', return_value=str(export_path)):
+            self.assertTrue(voxel.export_scene_selection())
+        _, exported = parse_voxels(export_path.read_text())
+        self.assertEqual(len(exported), 3)
+        # Ordinary shortcuts operate on every selected object in one transaction.
+        event = lambda key: SimpleNamespace(widget=tree, state=4, keysym=key, keycode=ord(key.upper()))
+        voxel.dispatch_key(event('c'))
+        voxel.dispatch_key(event('d'))
+        self.assertEqual(voxel.selected_objects, {4, 5, 6})
+        self.assertEqual([o['group'] for o in voxel.scene_objects[4:]], [0, 0, 1])
+        self.assertEqual(len(voxel.scene_objects), 7)
+        voxel.history()
+        self.assertEqual(voxel.selected_objects, {0, 2, 3})
+        voxel.dispatch_key(event('v'))
+        self.assertEqual(voxel.selected_objects, {4, 5, 6})
+        voxel.history()
+        self.assertTrue(voxel.merge_scene_selection())
+        self.assertEqual(len(voxel.scene_objects), 2)
+        self.assertEqual(len(voxel.voxels), 3)
+        voxel.history()
+        self.assertEqual(voxel.selected_objects, {0, 2, 3})
+        with patch('pixel_studio.editors.voxel.scene.messagebox.askyesno', return_value=True):
+            voxel.delete_scene_node()
+        self.assertEqual(len(voxel.scene_objects), 1)
+        voxel.history()
+        self.assertEqual(voxel.selected_objects, {0, 2, 3})
+        self.assertFalse(self.errors)
+
+    def test_voxel_object_tools_transform_multiple_and_undo(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        voxel.set_text({'mode': 'voxel', 'size': [2, 1, 1],
+                        'palette': {'1': '#112233'}, 'layers': [{'z': 0, 'pixels': ['11']}]})
+        if voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.create_scene_object(0)
+        voxel.select_scene_objects({0, 1}, 0)
+        voxel.rotate_button.command()
+        self.assertEqual(voxel.object_tool, 'rotate')
+        self.assertTrue(all(group in voxel.tool_options._groups for group in voxel.tool_options.rotate_groups))
+        self.assertTrue(voxel.rotate_scene_selection(1))
+        self.assertEqual(voxel.scene_objects[0]['size'], (1, 1, 2))
+        self.assertEqual(voxel.scene_objects[1]['offset'], (0, 0, 0))
+        voxel.scale_button.command()
+        self.assertIn(voxel.tool_options.scale_group, voxel.tool_options._groups)
+        voxel.tool_options.scale_value.set('200')
+        voxel.tool_options.scale_axis.set('XYZ')
+        voxel.tool_options._apply_scale()
+        self.assertEqual(voxel.scene_objects[0]['size'], (2, 2, 4))
+        self.assertEqual(voxel.scene_objects[1]['size'], (2, 2, 2))
+        self.assertEqual(voxel.selected_objects, {0, 1})
+        voxel.history()
+        self.assertEqual(voxel.scene_objects[0]['size'], (1, 1, 2))
+        voxel.history()
+        self.assertEqual(voxel.scene_objects[0]['size'], (2, 1, 1))
+        self.assertEqual(voxel.selected_objects, {0, 1})
+        self.assertFalse(self.errors)
+
     def test_voxel_selection_paste_move_extrude_and_undo(self):
         self.app.open_voxel_mode()
         self.app.update()

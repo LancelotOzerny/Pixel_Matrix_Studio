@@ -66,6 +66,11 @@
   "voxel_tools": {
     "object": "Объект",
     "object_hint": "Перемещение по осям",
+    "object_rotate": "Вращение",
+    "object_scale": "Размер",
+    "scale_axis": "Ось",
+    "apply_scale": "Применить",
+    "scale_invalid": "Масштаб: от 1 до 1000%",
     "pencil": "Карандаш",
     "erase": "Ластик",
     "paint": "Закраска",

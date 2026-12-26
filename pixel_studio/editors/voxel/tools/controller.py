@@ -35,6 +35,8 @@ class ToolsMixin:
         return self.scene_mode.get() == 'Режим редактирования'
 
     def toggle_scene_mode(self):
+        if not self.is_edit_mode() and len(self.selected_objects) != 1 and self.active_object is not None and self.selected_group is None:
+            self.activate_scene_object(self.active_object)
         self.scene_mode.set('Обычный режим' if self.is_edit_mode() else 'Режим редактирования')
         self.cancel_selection_drag()
         self.selection.clear()
@@ -47,18 +49,28 @@ class ToolsMixin:
         return 'break'
 
     def update_scene_mode_tools(self):
-        controls = [*self.tool_buttons.values(), self.orbit_button, self.move_button, self.template_label]
+        controls = [*self.tool_buttons.values(), self.orbit_button, *self.object_buttons.values(), self.template_label]
         for button in controls:
             button.pack_forget()
             button.grid_forget()
-        visible = [*self.tool_buttons.values(), self.orbit_button] if self.is_edit_mode() else [self.move_button]
+        visible = [*self.tool_buttons.values(), self.orbit_button] if self.is_edit_mode() else list(self.object_buttons.values())
         for index, button in enumerate(visible):
             self.floating_tools._grid_positions[button] = (0, index)
             button.grid(row=index, column=0, padx=2, pady=3)
         if not self.is_edit_mode():
-            self.move_button.set_active(True)
+            for key, button in self.object_buttons.items():
+                button.set_active(key == self.object_tool)
         self.floating_tools.reflow()
         self.tool_options.refresh()
+
+    def select_object_tool(self, tool):
+        self.object_tool = tool
+        self.object_drag = None
+        for key, button in self.object_buttons.items():
+            button.set_active(key == tool)
+        self.tool_options.refresh()
+        self.canvas.focus_set()
+        self.schedule_draw()
 
     def dispatch_key(self,e):
         if not accepts_editor_shortcuts(e):
@@ -81,8 +93,11 @@ class ToolsMixin:
                 moves = {'left': (-1, 0, 0), 'right': (1, 0, 0), 'up': (0, 1, 0), 'down': (0, -1, 0), 'prior': (0, 0, 1), 'next': (0, 0, -1)}
                 if key in moves:
                     self.move_scene_selection(moves[key])
-                elif key == 'r':
-                    self.rotate_scene_selection()
+                elif key in ('g', 'r', 's'):
+                    self.select_object_tool({'g': 'move', 'r': 'rotate', 's': 'scale'}[key])
+                elif key == 'escape':
+                    self.object_drag = None
+                    self.schedule_draw()
                 return 'break'
         if e.state & 4:
             actions={'a':self.select_all,'z':lambda:self.history(bool(e.state&1)),'y':lambda:self.history(True),'c':self.copy_voxel,'x':self.cut_voxels,'v':self.paste_voxel,'s':lambda:self.save(bool(e.state&1)),
@@ -116,7 +131,10 @@ class ToolsMixin:
             if self.object_drag is None:
                 hit = self.pick_scene_object(e.x, e.y)
                 if hit is not None:
-                    self.activate_scene_object(hit)
+                    if e.state & 4:
+                        self.select_scene_objects(self.selected_objects ^ {hit}, hit)
+                    elif hit not in self.selected_objects or self.selected_group is not None:
+                        self.activate_scene_object(hit)
             return
         tool=self.edit_tool.get()
         if tool=='pan':
@@ -144,6 +162,8 @@ class ToolsMixin:
         if not self.is_edit_mode():
             if self.object_drag is not None:
                 axis, x, y, ux, uy, pixels, applied = self.object_drag
+                if self.object_tool != 'move':
+                    return
                 total = round(((e.x-x)*ux + (e.y-y)*uy) / pixels)
                 if total != applied:
                     delta = tuple(total-applied if i == axis else 0 for i in range(3))
@@ -165,7 +185,19 @@ class ToolsMixin:
 
     def left_release(self,e):
         if not self.is_edit_mode():
-            self.object_drag = None
+            drag, self.object_drag = self.object_drag, None
+            if drag is not None and self.object_tool != 'move':
+                axis, x, y, ux, uy, pixels, _ = drag
+                distance = (e.x-x)*ux + (e.y-y)*uy
+                if abs(distance) >= 8:
+                    if self.object_tool == 'rotate':
+                        self.rotate_scene_selection(axis, 1 if distance > 0 else -1)
+                    else:
+                        extent = self.scene_selection_bounds()
+                        if extent is not None:
+                            length = extent[1][axis] - extent[0][axis]
+                            target = max(1, length + round(distance / pixels))
+                            self.scale_scene_selection(tuple(target / length if i == axis else 1 for i in range(3)))
             return
         if self.selection_drag is not None:
             self.finish_selection_drag(e.x, e.y)
@@ -312,7 +344,7 @@ class ToolsMixin:
     def commit_edit(self, result, selected=None):
         if not self.is_edit_mode():
             return
-        if self.selected_group is not None or not self.object_is_visible(self.active_object):
+        if self.selected_group is not None or len(self.selected_objects) != 1 or not self.object_is_visible(self.active_object):
             self.status.set('Сначала выберите видимый объект')
             return
         if not result[1]:

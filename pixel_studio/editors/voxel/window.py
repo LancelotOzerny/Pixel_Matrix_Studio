@@ -51,12 +51,15 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.group_names = ['Окружение', 'Персонажи']
         self.group_parents = [None, None]
         self.scene_mode = tk.StringVar(master=self, value='Обычный режим')
+        self.object_tool = 'move'
         self.object_drag = None
         self._drag_history_recorded = False
         self._focus_job = None
         self._move_axes = []
         self.selected_group = None
         self.active_object = None
+        self.selected_objects = set()
+        self.scene_selection_anchor = None
         self.angle = 0.65
         self.elevation = 0.55
         self.zoom = 1.0
@@ -152,8 +155,13 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
             button.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)
             self.tool_buttons[value]=button
             Tooltip(button,label+' ('+TOOL_KEYS[value]+')')
-        self.move_button = ToolIconButton(tools, assets/'pan.png', lambda: self.canvas.focus_set())
-        Tooltip(self.move_button, 'Перемещение объекта по осям')
+        self.move_button = ToolIconButton(tools, assets/'pan.png', lambda: self.select_object_tool('move'))
+        self.rotate_button = ToolIconButton(tools, assets/'rotate.png', lambda: self.select_object_tool('rotate'))
+        self.scale_button = ToolIconButton(tools, assets/'scale.png', lambda: self.select_object_tool('scale'))
+        self.object_buttons = {'move': self.move_button, 'rotate': self.rotate_button, 'scale': self.scale_button}
+        Tooltip(self.move_button, 'Перемещение объекта по осям (G)')
+        Tooltip(self.rotate_button, 'Вращение объектов по осям (R)')
+        Tooltip(self.scale_button, 'Размер объектов (S)')
         orbit=ttk.Button(tools,text='↻',width=3,command=lambda:self.select_edit_tool('orbit'))
         self.orbit_button = orbit
         orbit.grid(row=len(self.tool_buttons), column=0, padx=2, pady=3)

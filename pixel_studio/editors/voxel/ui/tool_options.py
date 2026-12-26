@@ -97,11 +97,45 @@ class VoxelToolOptions(ttk.Frame):
                                 command=lambda m=mode: editor.set_selection_mode(m))
             button.pack(side='left', padx=(0, 3))
             self.selection_buttons[mode] = button
+        self.rotate_groups = []
+        for axis, label in enumerate('XYZ'):
+            group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+            for sign in (-1, 1):
+                ttk.Button(group, text=f'{label} {"−" if sign < 0 else "+"}90°',
+                           style='ToolOption.TButton', width=6,
+                           command=lambda a=axis, d=sign: editor.rotate_scene_selection(a, d)).pack(side='left', padx=(0, 3))
+            self.rotate_groups.append(group)
+        self.scale_group = ttk.Frame(self, style='Card.TFrame', borderwidth=0)
+        self.scale_axis = tk.StringVar(master=self, value='XYZ')
+        self.scale_value = tk.StringVar(master=self, value='100')
+        ttk.Label(self.scale_group, text=tr('voxel_tools.scale_axis'), style='Card.TLabel').pack(side='left', padx=(0, 4))
+        ttk.Combobox(self.scale_group, textvariable=self.scale_axis, values=('XYZ', 'X', 'Y', 'Z'),
+                     width=4, state='readonly').pack(side='left', padx=(0, 5))
+        scale_input = ttk.Spinbox(self.scale_group, from_=1, to=1000, increment=25, width=5, textvariable=self.scale_value)
+        scale_input.pack(side='left')
+        scale_input.bind('<Return>', self._apply_scale)
+        ttk.Label(self.scale_group, text='%', style='Card.TLabel').pack(side='left', padx=(3, 5))
+        ttk.Button(self.scale_group, style='ToolOption.TButton', text=tr('voxel_tools.apply_scale'),
+                   command=self._apply_scale).pack(side='left')
         self.hint = ttk.Label(self, style='Card.TLabel')
         self.template_button = ttk.Button(self, text=tr('voxel_tools.choose_template'),
                                           command=lambda: editor.show_templates(self.template_button),
                                           style='ToolOption.TButton')
         self.bind('<Configure>', lambda event: self._layout(event.width), add='+')
+
+    def _apply_scale(self, event=None):
+        try:
+            factor = float(self.scale_value.get().replace(',', '.')) / 100
+            if not 0.01 <= factor <= 10:
+                raise ValueError
+        except ValueError:
+            self.editor.status.set(tr('voxel_tools.scale_invalid'))
+            return 'break'
+        axis = self.scale_axis.get()
+        if self.editor.scale_scene_selection(tuple(factor if label in axis else 1 for label in 'XYZ')):
+            self.scale_value.set('100')
+        self.editor.canvas.focus_set()
+        return 'break'
 
     @staticmethod
     def _valid_brush_input(value):
@@ -142,7 +176,7 @@ class VoxelToolOptions(ttk.Frame):
         tool = self.editor.edit_tool.get()
         active = 'pencil' if tool in PENCIL_TOOLS else tool
         if not self.editor.is_edit_mode():
-            active = 'object'
+            active = {'move': 'object', 'rotate': 'object_rotate', 'scale': 'object_scale'}[self.editor.object_tool]
         self.title.configure(text=tr('voxel_tools.' + active))
         groups = [self.title]
 
@@ -169,6 +203,10 @@ class VoxelToolOptions(ttk.Frame):
             groups.append(self.hint)
         elif active == 'template':
             groups.append(self.template_button)
+        elif active == 'object_rotate':
+            groups.extend(self.rotate_groups)
+        elif active == 'object_scale':
+            groups.append(self.scale_group)
         elif active == 'object':
             self.hint.configure(text=tr('voxel_tools.object_hint'))
             groups.append(self.hint)

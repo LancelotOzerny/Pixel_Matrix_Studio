@@ -49,6 +49,7 @@ def clip_segment_to_near_plane(start, end, camera, view, near):
 class RendererMixin:
     def draw_move_axes(self, project, in_front, quality):
         self.canvas.delete('move_axes')
+        tool = 'move' if self.is_edit_mode() else self.object_tool
         self._move_axes = []
         if self.is_edit_mode():
             if (self.edit_tool.get() not in ('select', 'extrude') or not self.selection
@@ -78,7 +79,14 @@ class RendererMixin:
             ux, uy = dx/pixels, dy/pixels
             tip = (start[0]+ux*76, start[1]+uy*76)
             self.canvas.create_line(*start, *tip, fill=color, width=3,
-                                    arrow='last', arrowshape=(11, 14, 5), tags='move_axes')
+                                    arrow='last' if tool == 'move' else 'none',
+                                    arrowshape=(11, 14, 5), tags='move_axes')
+            if tool != 'move':
+                x, y = tip
+                if tool == 'scale':
+                    self.canvas.create_rectangle(x-5, y-5, x+5, y+5, fill=color, outline=TEXT, tags='move_axes')
+                else:
+                    self.canvas.create_oval(x-6, y-6, x+6, y+6, fill=VIEW_BG, outline=color, width=3, tags='move_axes')
             self.canvas.create_text(tip[0]+ux*12, tip[1]+uy*12, text=label,
                                     fill=color, font=('Segoe UI Semibold', 10), tags='move_axes')
             self._move_axes.append((axis, start, tip, ux, uy, pixels))
@@ -480,6 +488,25 @@ class RendererMixin:
         else:
             self.canvas.itemconfigure(self._image_item,image=self._image)
         self.draw_axes(ch, right, down)
+        self.canvas.delete('object_selection')
+        if not self.is_edit_mode() and len(self.selected_objects) > 1:
+            for index in self.selected_scene_indices():
+                if not self.object_is_visible(index):
+                    continue
+                obj = self.scene_objects[index]
+                low = tuple(obj['offset'][i] - self.world_offset[i] - self.size[i]/2 for i in range(3))
+                high = tuple(low[i] + obj['size'][i] for i in range(3))
+                for axis in range(3):
+                    other = [i for i in range(3) if i != axis]
+                    for a, b in product((0, 1), repeat=2):
+                        start = list(low)
+                        start[other[0]] = (low, high)[a][other[0]]
+                        start[other[1]] = (low, high)[b][other[1]]
+                        end = start.copy()
+                        end[axis] = high[axis]
+                        if in_front((start, end)):
+                            points = [v / quality for p in (start, end) for v in project(tuple(p))]
+                            self.canvas.create_line(*points, fill=ACCENT_HOVER, width=1, tags='object_selection')
         self.draw_move_axes(project, in_front, quality)
         self.view_gizmo.draw(right, down, view)
         self.undo_button.state(['!disabled' if self.undo_stack else 'disabled'])
@@ -487,7 +514,9 @@ class RendererMixin:
         self.parent._sync_voxel_zoom_range(self)
         self.zoom_slider.set(math.log(self.zoom))
         self.zoom_percent.set(f'{self.zoom:.0%}')
+        selected_count = (f'Выделено: {len(self.selection)}' if self.is_edit_mode()
+                          else f'Объектов выделено: {len(self.selected_scene_indices())}')
         self.status.set(f'{w} × {d} × {h}   │   Вокселей: {self._voxel_count}   │   '
-                        f'Выделено: {len(self.selection)}   │   ЛКМ: инструмент   │   '
+                        f'{selected_count}   │   ЛКМ: инструмент   │   '
                         'СКМ: перемещение   │   ПКМ: вращение   │   Колесо: масштаб' + hint)
 

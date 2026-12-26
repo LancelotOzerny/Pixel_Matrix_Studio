@@ -33,25 +33,30 @@ class SceneHistoryMixin:
         objects = [{k: v for k, v in obj.items() if k not in ('undo', 'redo')}
                    for obj in self.scene_objects]
         return (objects, tuple(self.group_names), tuple(self.group_parents),
-                tuple(self.group_visibility), self.active_object, self.selected_group, self.canvas_bounds)
+                tuple(self.group_visibility), self.active_object, self.selected_group, self.canvas_bounds,
+                tuple(sorted(self.selected_objects)), self.scene_selection_anchor)
 
     def record_scene_history(self):
         record(self.undo_stack, self.redo_stack, self.scene_snapshot())
 
     def restore_scene_snapshot(self, snapshot):
-        objects, names, parents, visibility, active, selected, self.canvas_bounds = snapshot
+        objects, names, parents, visibility, active, selected, self.canvas_bounds, *selection = snapshot
         old_offset = self.world_offset
         self.scene_objects = [dict(obj) for obj in objects]
         self.group_names, self.group_parents = list(names), list(parents)
         self.group_visibility = list(visibility)
         self.expanded_groups.intersection_update(range(len(names)))
         self.active_object, self.selected_group = active, selected
+        self.selected_objects = set(selection[0]) if selection else ({active} if active is not None and selected is None else set())
+        self.scene_selection_anchor = selection[1] if selection else active
         if active is not None:
             obj = self.scene_objects[active]
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
         else:
             self.size, self.voxels, self.world_offset = (1, 1, 1), VoxelMap(), (0, 0, 0)
         self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
+        if self.is_edit_mode() and len(self.selected_objects) != 1 and self.selected_group is None:
+            self.toggle_scene_mode()
         self.layer.set('Все')
         self.cancel_selection_drag()
         self.selection.clear()

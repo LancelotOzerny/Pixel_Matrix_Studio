@@ -52,6 +52,8 @@ class VoxelBoundsMixin:
         self.record_scene_history()
         objects = []
         active = None
+        selected = set()
+        anchor = None
         for index, obj in enumerate(self.scene_objects):
             kept = VoxelMap()
             offset = obj['offset']
@@ -66,10 +68,17 @@ class VoxelBoundsMixin:
                     start + delta for start, delta in zip(offset, shift)))
             if index == self.active_object:
                 active = len(objects)
+            if index in self.selected_objects:
+                selected.add(len(objects))
+            if index == self.scene_selection_anchor:
+                anchor = len(objects)
             objects.append(obj)
         if active is None and objects and self.selected_group is None:
-            active = 0
+            active = min(selected, default=0)
+            if not selected:
+                selected.add(active)
 
         self.canvas_bounds = bounds
         self.restore_scene_snapshot((objects, tuple(self.group_names), tuple(self.group_parents),
-                                     tuple(self.group_visibility), active, self.selected_group, bounds))
+                                     tuple(self.group_visibility), active, self.selected_group, bounds,
+                                     tuple(sorted(selected)), anchor))

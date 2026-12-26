@@ -233,7 +233,7 @@ def model_data(size, voxels):
                 heights[key]=q/4
             if slab:
                 axis, quarters, positive = slab
-                slabs[key] = {'axis': 'xy'[axis], 'thickness': quarters / 4,
+                slabs[key] = {'axis': 'xyz'[axis], 'thickness': quarters / 4,
                               'side': 'max' if positive else 'min'}
         if z not in layers:
             layers[z]=[['0']*w for _ in range(d)]

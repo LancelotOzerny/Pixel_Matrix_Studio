@@ -22,6 +22,7 @@ from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
 from .bounds import scene_cells, world_cells
+from .object_transforms import combine_objects, rotate_object, scale_object
 
 TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
@@ -57,10 +58,35 @@ class SceneMixin:
             obj.update(size=self.size, voxels=self.voxels,
                        offset=self.world_offset)
 
+    def select_scene_objects(self, indices, primary=None, anchor=None):
+        indices = set(indices)
+        # Keep an active working object even when the last selection is toggled off.
+        if not indices:
+            if self.is_edit_mode():
+                self.toggle_scene_mode()
+            self.selected_group = None
+            self.selected_objects.clear()
+            self.scene_selection_anchor = None
+            self.redraw_hierarchy()
+            self.schedule_draw()
+            return
+        if len(indices) > 1 and self.is_edit_mode():
+            self.toggle_scene_mode()
+        if primary not in indices:
+            primary = self.active_object if self.active_object in indices else min(indices)
+        self.activate_scene_object(primary)
+        self.selected_objects = indices
+        self.scene_selection_anchor = primary if anchor is None else anchor
+        self.redraw_hierarchy()
+        self.schedule_draw()
+
     def activate_scene_object(self, index):
         self.selected_group = None
+        self.selected_objects = {index}
+        self.scene_selection_anchor = index
         if index == self.active_object:
             self.redraw_hierarchy()
+            self.schedule_draw()
             return
         self.cancel_camera_focus()
         old_offset = self.world_offset
@@ -113,6 +139,8 @@ class SceneMixin:
     def select_scene_group(self, group):
         self.store_scene_object()
         self.selected_group = group
+        self.selected_objects.clear()
+        self.scene_selection_anchor = None
         self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
@@ -123,7 +151,7 @@ class SceneMixin:
     def hierarchy_selection(self):
         if self.selected_group is not None:
             return ('group', self.selected_group)
-        if self.active_object is not None:
+        if self.selected_objects:
             return ('object', self.active_object)
         return None
 
@@ -139,14 +167,17 @@ class SceneMixin:
             name = self.group_names[index]
             visible = self.group_visibility[index]
         else:
-            objects = [self.scene_objects[index]]
+            objects = [self.scene_objects[i] for i in self.selected_scene_indices()]
+            if len(objects) > 1:
+                kind = 'objects'
             name = objects[0]['name']
             visible = objects[0].get('visible', True)
         copies = [deepcopy({k: v for k, v in obj.items() if k not in ('undo', 'redo')})
                   for obj in objects]
-        groups = [] if kind == 'object' else [(g, self.group_names[g], self.group_visibility[g], self.group_parents[g]) for g in sorted(descendants)]
+        groups = [] if kind != 'group' else [(g, self.group_names[g], self.group_visibility[g], self.group_parents[g]) for g in sorted(descendants)]
         return dict(kind=kind, name=name, visible=visible, objects=copies, groups=groups,
-                    root=index if kind == 'group' else None)
+                    root=index if kind == 'group' else None, source=id(self),
+                    group_names=tuple(self.group_names))
 
     def copy_scene_node(self):
         snapshot = self.scene_node_snapshot()
@@ -186,20 +217,29 @@ class SceneMixin:
                         pending.remove(row)
         else:
             selection = self.hierarchy_selection()
-            group = (selection[1] if selection and selection[0] == 'group' else
+            preserve_groups = (snapshot['kind'] == 'objects' and snapshot.get('source') == id(self)
+                               and self.selected_group is None and tuple(self.group_names) == snapshot.get('group_names'))
+            group = (objects[0]['group'] if preserve_groups else
+                     selection[1] if selection and selection[0] == 'group' else
                      self.scene_objects[selection[1]]['group'] if selection else
                      self.add_scene_group('Окружение'))
+        start = len(self.scene_objects)
         for obj in objects:
-            obj.update(group=mapping[obj['group']] if snapshot['kind'] == 'group' else group,
-                       undo=[], redo=[])
-            if snapshot['kind'] == 'object':
+            destination = group
+            if snapshot['kind'] == 'group':
+                destination = mapping[obj['group']]
+            elif preserve_groups:
+                destination = obj['group']
+            obj.update(group=destination, undo=[], redo=[])
+            self.expanded_groups.add(destination)
+            if snapshot['kind'] != 'group':
                 obj['name'] += ' — копия'
             self.scene_objects.append(obj)
         self.expanded_groups.add(group)
         if snapshot['kind'] == 'group':
             self.select_scene_group(group)
         elif objects:
-            self.activate_scene_object(len(self.scene_objects) - 1)
+            self.select_scene_objects(range(start, len(self.scene_objects)), len(self.scene_objects) - 1)
         self.scene_structure_changed()
 
     def delete_scene_node(self):
@@ -207,7 +247,9 @@ class SceneMixin:
         if selection is None:
             return
         kind, index = selection
-        if not messagebox.askyesno('Иерархия', 'Удалить выбранный элемент?', parent=self):
+        count = len(self.selected_scene_indices())
+        prompt = f'Удалить выбранные объекты ({count})?' if count > 1 else 'Удалить выбранный элемент?'
+        if not messagebox.askyesno('Иерархия', prompt, parent=self):
             return
         self.record_scene_history()
         self.store_scene_object()
@@ -226,8 +268,11 @@ class SceneMixin:
             self.expanded_groups.clear()
             self.expanded_groups.update(expanded)
         else:
-            del self.scene_objects[index]
+            removed = set(self.selected_scene_indices())
+            self.scene_objects = [obj for i, obj in enumerate(self.scene_objects) if i not in removed]
         self.active_object = None
+        self.selected_objects.clear()
+        self.scene_selection_anchor = None
         self.selected_group = None
         remaining = next((i for i, obj in enumerate(self.scene_objects) if obj is active), None)
         if self.scene_objects:
@@ -311,7 +356,7 @@ class SceneMixin:
         if self.selected_group is not None:
             groups = self.group_descendants(self.selected_group)
             return [i for i, obj in enumerate(self.scene_objects) if obj['group'] in groups]
-        return [] if self.active_object is None else [self.active_object]
+        return sorted(self.selected_objects)
 
     def move_scene_selection(self, delta):
         self.store_scene_object()
@@ -339,48 +384,85 @@ class SceneMixin:
         self.scene_structure_changed()
         return True
 
-    def rotate_scene_selection(self):
-        self.store_scene_object()
-        indices = self.selected_scene_indices()
-        if not indices:
-            return
-        rotated_objects = {}
-        origin = self.scene_objects[indices[0]]['offset']
-        for index in indices:
-            obj = self.scene_objects[index]
-            w, d, h = obj['size']
-            rotated = VoxelMap()
-            for (x, y, z), color in obj['voxels'].items():
-                cell = (d - 1 - y, x, z)
-                rotated.copy_cell(obj['voxels'], (x, y, z), cell)
-                if cell in rotated.slabs:
-                    axis, quarters, positive = rotated.slabs[cell]
-                    rotated.slabs[cell] = (1 - axis, quarters, not positive if axis == 1 else positive)
-            x, y, z = obj['offset']
-            rotated_objects[index] = dict(obj, size=(d, w, h), voxels=rotated,
-                                          offset=(origin[0] - (y - origin[1]) - d + 1,
-                                                  origin[1] + x - origin[0], z), undo=[], redo=[])
-        bounds = self.bounds_after_edit(scene_cells(rotated_objects.values()))
+    def _apply_object_transform(self, transformed):
+        bounds = self.bounds_after_edit(scene_cells(transformed.values()))
         if bounds is None:
-            return
+            return False
         self.record_scene_history()
         self.canvas_bounds = bounds
-        for index, obj in rotated_objects.items():
+        for index, obj in transformed.items():
             self.scene_objects[index] = obj
         if self.active_object is not None:
             obj = self.scene_objects[self.active_object]
             old_offset = self.world_offset
             self.size, self.voxels, self.world_offset = obj['size'], obj['voxels'], obj['offset']
-            self.target = tuple(self.target[i]+old_offset[i]-self.world_offset[i] for i in range(3))
-
+            self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
+        self.cancel_camera_focus()
         self.scene_structure_changed()
+        return True
 
-    def scene_geometry(self):
+    def rotate_scene_selection(self, axis=2, direction=1):
         self.store_scene_object()
-        result = VoxelMap()
-        for obj in self.scene_objects:
-            for cell, color in obj['voxels'].items():
-                position = tuple(cell[i] + obj['offset'][i] for i in range(3))
-                result.copy_cell(obj['voxels'], cell, position)
-        return result
+        indices = self.selected_scene_indices()
+        if not indices:
+            return False
+        low, high = self.scene_extent(indices)
+        try:
+            objects = {index: rotate_object(self.scene_objects[index], low, high, axis, direction)
+                       for index in indices}
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return False
+        return self._apply_object_transform(objects)
 
+    def scale_scene_selection(self, factors):
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if not indices:
+            return False
+        if len(factors) != 3 or not all(math.isfinite(f) and f > 0 for f in factors):
+            self.status.set('Масштаб должен быть больше нуля')
+            return False
+        if all(f == 1 for f in factors):
+            return False
+        low, _ = self.scene_extent(indices)
+        try:
+            objects = {index: scale_object(self.scene_objects[index], low, factors)
+                       for index in indices}
+        except (ValueError, OverflowError) as exc:
+            self.status.set(str(exc))
+            return False
+        return self._apply_object_transform(objects)
+
+    def merge_scene_selection(self):
+        self.store_scene_object()
+        indices = self.selected_scene_indices()
+        if len(indices) < 2:
+            return False
+        primary = self.active_object if self.active_object in indices else indices[-1]
+        ordered = [i for i in indices if i != primary] + [primary]
+        geometry, conflicts = combine_objects(self.scene_objects[i] for i in ordered)
+        try:
+            size, voxels, offset = normalize_with_shift(geometry)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return False
+        if conflicts and not messagebox.askyesno(
+                'Объединение', 'Часть вокселей пересекается. На пересечениях останутся воксели активного объекта или последнего в порядке иерархии. Объединить?', parent=self):
+            return False
+        self.record_scene_history()
+        obj = self.scene_objects[primary]
+        merged = dict(obj, size=size, voxels=voxels, offset=offset, undo=[], redo=[])
+        removed = set(indices)
+        start = sum(i not in removed for i in range(min(indices)))
+        self.scene_objects = [obj for i, obj in enumerate(self.scene_objects) if i not in removed]
+        self.scene_objects.insert(start, merged)
+        self.active_object = None
+        self.activate_scene_object(start)
+        self.scene_structure_changed()
+        return True
+
+    def scene_geometry(self, indices=None):
+        self.store_scene_object()
+        objects = self.scene_objects if indices is None else [self.scene_objects[i] for i in indices]
+        return combine_objects(objects)[0]
