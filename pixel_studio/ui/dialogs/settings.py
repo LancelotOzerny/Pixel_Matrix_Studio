@@ -344,7 +344,8 @@ class SettingsMixin:
         button.pack(fill='x', pady=(0, 4))
         status = ttk.Label(parent, wraplength=355, style='Muted.TLabel')
         status.pack(fill='x', pady=(0, 3))
-        hint = 'ai.models_hint' if provider_name == 'OpenAI' else 'ai.provider_models_hint'
+        hint = {'OpenAI': 'ai.models_hint', 'GitHub Copilot': 'ai.github_models_hint',
+                'Ollama': 'ai.provider_models_hint'}[provider_name]
         ttk.Label(parent, text=tr(hint), wraplength=355,
                   style='Muted.TLabel').pack(fill='x', pady=(0, 6))
         if provider_name == 'OpenAI' and variable.get().strip() in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
@@ -452,7 +453,7 @@ class SettingsMixin:
                 if provider_name == 'GitHub Copilot':
                     models = provider.list_models(progress=lambda stage: results.put(('progress', stage)))
                     if models:
-                        models = ['auto'] + models
+                        models = ['auto'] + [model for model in models if model != 'auto']
                 else:
                     models = provider.list_models()
                 results.put(('done', models))

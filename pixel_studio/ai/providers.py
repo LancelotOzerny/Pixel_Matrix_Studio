@@ -297,13 +297,40 @@ async def _copilot_stage(stage, operation, progress, timeout=COPILOT_STAGE_TIMEO
         raise _copilot_error(stage, exc) from None
 
 
-async def _vision_models(client, progress):
+async def _copilot_models(client, progress):
     auth = await _copilot_stage(tr('ai.copilot_auth'), client.get_auth_status(), progress)
     if not auth.is_authenticated:
         raise AgentError(tr('ai.github_auth_missing'))
     models = await _copilot_stage(tr('ai.copilot_models'), client.list_models(), progress)
-    return sorted({model.id for model in models if model.id != 'auto'
-                   and getattr(getattr(getattr(model, 'capabilities', None), 'supports', None), 'vision', False)})
+    # Every conversation model can be selected. Vision is an optional input
+    # capability, not a prerequisite for the editor's JSON tools.
+    return {model.id: bool(getattr(getattr(getattr(model, 'capabilities', None),
+                                          'supports', None), 'vision', False))
+            for model in models if isinstance(getattr(model, 'id', None), str) and model.id}
+
+
+def _select_copilot_model(models, requested):
+    if requested != 'auto':
+        return requested
+    # The SDK may advertise only its own auto model. Retain it as a fallback
+    # rather than treating an authenticated account as having no models.
+    concrete = [name for name in sorted(models) if name != 'auto']
+    vision = [name for name in concrete if models[name]]
+    if vision:
+        return _auto_copilot_model(vision)
+    if models.get('auto'):
+        return 'auto'
+    return _auto_copilot_model(concrete) or ('auto' if 'auto' in models else '')
+
+
+def _draft_review_text(draft):
+    try:
+        data = _json_text(draft.read_project())
+        return f'Current draft JSON at revision {draft.revision}: ' + data
+    except ValueError:
+        return ('The full draft is too large to include. Inspect relevant parts using '
+                'get_project with a 2D region or a 3D object index. Current draft summary: '
+                + _json_text(draft.summary()))
 
 
 def _auto_copilot_model(models):
@@ -353,7 +380,7 @@ class CopilotProvider:
                     raise _copilot_error(tr('ai.copilot_start'), exc) from None
                 try:
                     await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
-                    return await _vision_models(client, progress)
+                    return sorted(await _copilot_models(client, progress))
                 finally:
                     await _stop_copilot(client)
         try:
@@ -421,6 +448,19 @@ class CopilotAgentSession:
         last_activity = time.monotonic()
         last_error = None
         waiting = tr('ai.copilot_wait', model=self.provider.model)
+        vision = False
+        data_reviewed_revision = -1
+
+        def render_for_data_review(arguments):
+            nonlocal data_reviewed_revision
+            # The user receives a real preview; a text-only model receives the
+            # actual pixel/voxel JSON instead, never an unsupported PNG.
+            image = draft.screenshot(**arguments)
+            review = _draft_review_text(draft)
+            on_image(image)
+            data_reviewed_revision = draft.revision
+            return ('A screenshot was rendered for the user, but this model cannot see images. '
+                    'Inspect the JSON below and correct errors using the editor tools. ' + review)
 
         async def handle(invocation):
             nonlocal calls, limit_hit, last_activity
@@ -431,8 +471,10 @@ class CopilotAgentSession:
                     return ToolResult(text_result_for_llm='Tool limit or access denied.', result_type='failure')
                 calls += 1
                 last_activity = time.monotonic()
-                progress(name)
+                progress(tr('ai.copilot_data_review') if name == 'create_screenshot' and not vision else name)
                 try:
+                    if name == 'create_screenshot' and not vision:
+                        return ToolResult(text_result_for_llm=render_for_data_review(invocation.arguments or {}))
                     output = execute_tool(draft, name, invocation.arguments or {}, on_image)
                     txt, images = _parts(output)
                     return ToolResult(text_result_for_llm=txt,
@@ -492,17 +534,38 @@ class CopilotAgentSession:
         allowed = {tool['name'] for tool in definitions}
         try:
             await _copilot_stage(tr('ai.copilot_start'), client.start(), progress)
-            models = await _vision_models(client, progress)
-            model = self.provider.model
-            if model == 'auto':
-                model = _auto_copilot_model(models)
+            models = await _copilot_models(client, progress)
+            model = _select_copilot_model(models, self.provider.model)
+            if not models:
+                raise AgentError(tr('ai.github_login_no_models'))
             if model not in models:
-                raise AgentError('GitHub Copilot: выберите доступную модель с поддержкой изображений.')
+                raise AgentError(tr('ai.copilot_model_error'))
+            vision = models[model]
+            if attachments and not vision:
+                # Do not silently drop a reference the user explicitly attached.
+                raise AgentError(tr('ai.copilot_no_vision_attachment'))
             waiting = tr('ai.copilot_wait', model=model)
-            instructions = '\n\n'.join((RULES, prefix, suffix,
+            review_instruction = 'Do not skip the visual review.'
+            rules = RULES
+            if not vision:
+                # Override both the default and any saved prompt requesting visual
+                # review: this session's selected model has no declared vision.
+                rules = RULES.replace(
+                    'After editing, call create_screenshot and visually assess the actual rendered result; correct errors when needed.',
+                    'After editing, inspect the actual draft JSON and correct errors when needed.')
+                review_instruction = (
+                    'This model cannot receive images. Even if earlier instructions request visual review, '
+                    'never claim to see a screenshot. create_screenshot renders a preview for the user '
+                    'and returns actual project JSON for you. Inspect the JSON instead (read smaller '
+                    'regions or objects if needed) and correct errors before finalizing.')
+                definitions = [
+                    dict(tool, description='Render a preview for the user and return current draft JSON '
+                         'for textual inspection. Correct errors before finishing. For 3D, rotation is 0–3.')
+                    if tool['name'] == 'create_screenshot' else tool for tool in definitions]
+            instructions = '\n\n'.join((rules, prefix, suffix,
                 'Use the supplied editor context before calling read tools. For a simple sprite, '
-                'prefer one complete rectangular set_pixels patch rather than many small calls. '
-                'Do not skip the visual review.'))
+                'prefer one complete rectangular set_pixels patch rather than many small calls.',
+                review_instruction))
             session = await _copilot_stage(
                 tr('ai.copilot_session', model=model), client.create_session(
                     model=model, system_message={'mode': 'replace', 'content': instructions},
@@ -553,18 +616,27 @@ class CopilotAgentSession:
                     raise AgentError('Лимит инструментов или отмена. Черновик не применён.')
                 if response is None:
                     raise AgentError('GitHub Copilot: ответ не получен.')
-                if not draft.changed or draft.reviewed_revision == draft.revision:
-                    return getattr(response.data, 'content', '') or 'Готово.'
+                reviewed = draft.reviewed_revision if vision else data_reviewed_revision
+                if not draft.changed or reviewed == draft.revision:
+                    result = getattr(response.data, 'content', '') or 'Готово.'
+                    if not vision and (draft.changed or data_reviewed_revision >= 0):
+                        result += '\n\n' + tr('ai.copilot_text_review_note')
+                    return result
                 if calls >= self.max_calls:
-                    raise AgentError('Нет визуальной проверки в пределах лимита инструментов.')
+                    raise AgentError('Нет проверки черновика в пределах лимита инструментов.')
                 calls += 1
-                progress('create_screenshot')
-                image = draft.screenshot()
-                on_image(image)
-                draft.reviewed_revision = draft.revision
-                blobs = [{'type': 'blob', 'data': image_input(image)['image_url'].split(',', 1)[1],
-                          'mimeType': 'image/png', 'displayName': 'draft.png'}]
-                message = 'Inspect the attached actual draft render. Correct errors before finalizing.'
+                if vision:
+                    progress('create_screenshot')
+                    image = draft.screenshot()
+                    on_image(image)
+                    draft.reviewed_revision = draft.revision
+                    blobs = [{'type': 'blob', 'data': image_input(image)['image_url'].split(',', 1)[1],
+                              'mimeType': 'image/png', 'displayName': 'draft.png'}]
+                    message = 'Inspect the attached actual draft render. Correct errors before finalizing.'
+                else:
+                    progress(tr('ai.copilot_data_review'))
+                    message = render_for_data_review({})
+                    blobs = []
             raise AgentError('Лимит запросов. Черновик не применён.')
         except (AgentError, asyncio.CancelledError):
             if session is not None:

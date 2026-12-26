@@ -17,11 +17,12 @@ from PIL import Image
 from pixel_studio.ai.client import AgentError, AgentSession, OpenAIProvider
 from pixel_studio.ai.providers import (CopilotAgentSession, CopilotProvider, OllamaProvider, create_provider,
                                       create_session, launch_copilot_login, _prepare_copilot_runtime,
-                                      _auto_copilot_model, _copilot_error, _copilot_client, _copilot_home)
+                                      _auto_copilot_model, _copilot_error, _copilot_client, _copilot_home,
+                                      _select_copilot_model)
 from pixel_studio.ui.panels.ai_agent import AgentPanel, AgentJob, Conversation
 from pixel_studio.ui.dialogs.settings import SettingsMixin
 from pixel_studio.core.localization import tr
-from test_ai_agent import pixel_draft
+from test_ai_agent import pixel_draft, voxel_draft
 
 
 class ProviderTests(unittest.TestCase):
@@ -106,8 +107,11 @@ class ProviderTests(unittest.TestCase):
             client.list_models.assert_not_awaited()
             client.get_auth_status.return_value = SimpleNamespace(is_authenticated=True)
             client.list_models.return_value = [
-                SimpleNamespace(id='vision', capabilities=SimpleNamespace(supports=SimpleNamespace(vision=True)))]
-            self.assertEqual(CopilotProvider('auto').list_models(), ['vision'])
+                SimpleNamespace(id='vision', capabilities=SimpleNamespace(supports=SimpleNamespace(vision=True))),
+                SimpleNamespace(id='text', capabilities=SimpleNamespace(supports=SimpleNamespace(vision=False))),
+                SimpleNamespace(id='auto'),
+            ]
+            self.assertEqual(CopilotProvider('auto').list_models(), ['auto', 'text', 'vision'])
         self.assertEqual(client.stop.await_count, 2)
 
     def test_cli_exit_only_starts_sdk_verification(self):
@@ -125,6 +129,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_login_feedback_reflects_sdk_verification(self):
         for result, text in [(['vision'], tr('ai.github_login_ok', count=1)),
+                             (['text', 'auto'], tr('ai.github_login_ok', count=2)),
                              ([], tr('ai.github_login_no_models')),
                              (AgentError('SDK не видит авторизацию'), 'SDK не видит авторизацию')]:
             with self.subTest(result=result):
@@ -218,6 +223,100 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(draft.reviewed_revision, draft.revision)
         client.stop.assert_awaited_once()
 
+
+    def test_copilot_text_models_edit_and_review_json(self):
+        for kind, requested, advertised, calls_screenshot in [
+            ('2D', 'auto', 'gpt-text', False),
+            ('2D', 'gpt-text', 'gpt-text', True),
+            ('3D', 'auto', 'auto', False),
+        ]:
+            with self.subTest(kind=kind, requested=requested, advertised=advertised,
+                              calls_screenshot=calls_screenshot):
+                original, draft = pixel_draft() if kind == '2D' else voxel_draft()
+                module = ModuleType('copilot.tools')
+                module.Tool = module.ToolResult = module.ToolBinaryResult = SimpleNamespace
+                client = MagicMock(start=AsyncMock(), stop=AsyncMock())
+                client.get_auth_status = AsyncMock(return_value=SimpleNamespace(is_authenticated=True))
+                client.list_models = AsyncMock(return_value=[SimpleNamespace(id=advertised)])
+                session = MagicMock(abort=AsyncMock(), disconnect=AsyncMock())
+                client.create_session = AsyncMock(return_value=session)
+                seen = []
+                previews = []
+                statuses = []
+
+                async def send(prompt, **options):
+                    seen.append(prompt)
+                    self.assertEqual(options['attachments'], [])
+                    if len(seen) == 1:
+                        config = client.create_session.call_args.kwargs
+                        self.assertEqual(config['model'], advertised)
+                        self.assertIn('never claim to see a screenshot', config['system_message']['content'])
+                        tools = {item.name: item for item in config['tools']['definitions']}
+                        if kind == '2D':
+                            await tools['set_pixels'].handler(SimpleNamespace(
+                                tool_name='set_pixels', arguments={
+                                    'origin': [0, 0], 'palette': {'r': '#ff0000'}, 'rows': ['r']}))
+                        else:
+                            await tools['set_voxels'].handler(SimpleNamespace(
+                                tool_name='set_voxels', arguments={
+                                    'object_index': 0, 'origin': [2, 1, 1],
+                                    'model': {'mode': 'voxel', 'size': [1, 1, 1],
+                                              'palette': {'r': '#ff0000'},
+                                              'layers': [{'z': 0, 'pixels': ['r']}]}}))
+                        if calls_screenshot:
+                            result = await tools['create_screenshot'].handler(SimpleNamespace(
+                                tool_name='create_screenshot', arguments={}))
+                            self.assertIn('Current draft JSON', result.text_result_for_llm)
+                            self.assertIn('"pixels"', result.text_result_for_llm)
+                            self.assertIsNone(getattr(result, 'binary_results_for_llm', None))
+                    else:
+                        self.assertIn('Current draft JSON', prompt)
+                        self.assertIn('"pixels"', prompt)
+                        self.assertIn('#ff0000', prompt)
+                    return SimpleNamespace(data=SimpleNamespace(content='Готово'))
+
+                session.send_and_wait = AsyncMock(side_effect=send)
+                with patch.dict(sys.modules, {'copilot.tools': module}), \
+                     patch('pixel_studio.ai.providers._prepare_copilot_runtime',
+                           new=AsyncMock(return_value='/runtime')), \
+                     patch('pixel_studio.ai.providers._copilot_client', return_value=client):
+                    result = CopilotAgentSession(CopilotProvider(requested)).run(
+                        draft, [], 'Рисуй', [], '', 'Проверь скриншот', Event(), statuses.append, previews.append)
+                self.assertIn(tr('ai.copilot_text_review_note'), result)
+                self.assertEqual(len(previews), 1)
+                self.assertEqual(len(seen), 1 if calls_screenshot else 2)
+                self.assertIn(tr('ai.copilot_data_review'), statuses)
+                self.assertEqual(draft.reviewed_revision, -1)  # No image was seen by the model.
+                self.assertTrue(draft.changed)
+                if kind == '2D':
+                    self.assertEqual(original.pixels, ('....',) * 3)
+                    self.assertEqual(draft.document.to_image().getpixel((0, 0)), (255, 0, 0, 255))
+                else:
+                    self.assertEqual(len(original[0][0]['voxels']), 1)
+                    self.assertEqual(len(draft.scene[0][0]['voxels']), 2)
+
+    def test_copilot_text_only_does_not_silently_discard_attachments(self):
+        _, draft = pixel_draft()
+        module = ModuleType('copilot.tools')
+        module.Tool = module.ToolResult = module.ToolBinaryResult = SimpleNamespace
+        client = MagicMock(start=AsyncMock(), stop=AsyncMock(), create_session=AsyncMock())
+        client.get_auth_status = AsyncMock(return_value=SimpleNamespace(is_authenticated=True))
+        client.list_models = AsyncMock(return_value=[SimpleNamespace(id='text')])
+        with patch.dict(sys.modules, {'copilot.tools': module}), \
+             patch('pixel_studio.ai.providers._prepare_copilot_runtime', new=AsyncMock(return_value='/runtime')), \
+             patch('pixel_studio.ai.providers._copilot_client', return_value=client):
+            with self.assertRaisesRegex(AgentError, 'не поддерживает изображения'):
+                CopilotAgentSession(CopilotProvider('auto')).run(
+                    draft, [], 'Рисуй по референсу', [Image.new('RGBA', (2, 2))], '', '', Event(),
+                    lambda _: None, lambda _: None)
+        client.create_session.assert_not_awaited()
+        self.assertFalse(draft.changed)
+
+    def test_copilot_auto_accepts_text_and_runtime_auto(self):
+        self.assertEqual(_select_copilot_model({'auto': False}, 'auto'), 'auto')
+        self.assertEqual(_select_copilot_model({'gpt-text': False}, 'auto'), 'gpt-text')
+        self.assertEqual(_select_copilot_model({'gpt-text': False, 'vision': True}, 'auto'), 'vision')
+        self.assertEqual(_select_copilot_model({'gpt-text': False, 'vision': True}, 'gpt-text'), 'gpt-text')
 
     def test_prepare_runtime_uses_sdk_child_and_cache_path(self):
         with TemporaryDirectory() as temporary:
