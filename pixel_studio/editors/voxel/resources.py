@@ -63,17 +63,48 @@ class ResourceMixin:
         self.save_library()
         self.refresh_palette()
 
-    def palette_edit(self,source,target):
-        if target[3]!=255:
+    def choose_palette_color(self):
+        _, color = colorchooser.askcolor(color=self.edit_color, parent=self)
+        if color:
+            self.palette_edit(parse_hex_color(self.edit_color), parse_hex_color(color))
+
+    def palette_edit(self, source, target):
+        if target[3] != 255:
             self.refresh_palette()
             return
-        # Hex edits create a reusable color rather than recoloring existing voxels.
-        value=color_hex(target).lower()
-        if value not in self.library['colors']:
-            self.library['colors'].append(value)
+        old, new = color_hex(source).lower(), color_hex(target).lower()
+        if old == new:
+            self.set_color(new)
+            self.refresh_palette()
+            return
+
+        # The color belongs to the project palette, not just the drawing brush.
+        # Replace geometry copy-on-write so scene undo restores the old colors.
+        self.store_scene_object()
+        affected = [obj for obj in self.scene_objects if old in obj['voxels'].values()]
+        if affected:
+            self.record_scene_history()
+            for obj in affected:
+                voxels = select_voxels(obj['voxels'], obj['voxels'])
+                for cell, color in voxels.items():
+                    if color == old:
+                        voxels[cell] = new
+                obj['voxels'] = voxels
+            if self.active_object is not None:
+                self.voxels = self.scene_objects[self.active_object]['voxels']
+            self.dirty = True
+            self.parent.voxel_title(self)
+
+        colors = list(dict.fromkeys(new if c.lower() == old else c.lower()
+                                    for c in self.library['colors']))
+        if colors != self.library['colors']:
+            self.library['colors'] = colors
             self.save_library()
-        self.set_color(value)
-        self.refresh_palette()
+        self.set_color(new)
+        if affected:
+            self.invalidate_model()
+        else:
+            self.refresh_palette()
 
     def refresh_palette(self):
         colors=list(dict.fromkeys(self.library['colors']+sorted(set(self.voxels.values()))+[self.edit_color]))

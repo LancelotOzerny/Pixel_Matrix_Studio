@@ -262,7 +262,7 @@ class WorkspaceMixin:
             panel.on_delete=voxel.palette_delete
             panel.on_edit=voxel.palette_edit
             panel.on_eyedropper=lambda:voxel.select_edit_tool('eyedropper')
-            panel.on_color_dialog=voxel.choose_edit_color
+            panel.on_color_dialog=voxel.choose_palette_color
             voxel.refresh_palette()
             voxel.floating_tools.attach(voxel.canvas)
             self._apply_tools()

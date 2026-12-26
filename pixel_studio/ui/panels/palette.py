@@ -3,7 +3,7 @@ import re
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import colorchooser, ttk
 
 from pixel_studio.editors.pixel.editor import TRANSPARENT
 from pixel_studio.core.localization import tr
@@ -297,10 +297,22 @@ class PalettePanel(ttk.Frame):
             return
         menu = tk.Menu(self, tearoff=False, bg=PANEL, fg=TEXT, activebackground=ACCENT_HOVER,
                        activeforeground='#ffffff', bd=1, relief='flat')
+        menu.add_command(label=tr('palette.edit'), state='disabled' if color == TRANSPARENT else 'normal',
+                         command=lambda: self._edit_swatch(color))
         menu.add_command(label=tr('palette.delete'), state='disabled' if color == TRANSPARENT else 'normal',
                          command=lambda: self.on_delete(color))
         menu.add_command(label=tr('palette.copy_hex'), command=lambda: self._copy_hex(color))
         menu.tk_popup(event.x_root, event.y_root)
+
+    def _edit_swatch(self, color):
+        if color == TRANSPARENT:
+            return
+        _, value = colorchooser.askcolor(color=color_hex(color)[:7], parent=self,
+                                         title=tr('dialogs.choose_color'))
+        if value:
+            target = parse_hex_color(value)
+            if target is not None:
+                self.on_edit(color, target)
 
     def _copy_hex(self, color):
         root = self.winfo_toplevel()

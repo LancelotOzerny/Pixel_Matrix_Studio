@@ -139,10 +139,102 @@ class EditorUITests(unittest.TestCase):
         original = voxel.voxels.copy()
         paste('#a3c')
         self.assertEqual(voxel.edit_color, '#aa33cc')
+        self.assertEqual(set(voxel.voxels), set(original))
+        self.assertEqual(set(voxel.voxels.values()), {'#aa33cc'})
+        self.assertNotIn('#93bb26', voxel.voxels.values())
+        voxel.history()
         self.assertEqual(voxel.voxels, original)
         send(67, 'c')
         self.assertEqual(self.app.clipboard_get(), '#AA33CC')
         self.assertFalse(self.errors)
+
+    def test_palette_context_edits_clicked_swatch_not_selected(self):
+        red = (255, 0, 0, 255)
+        blue = (0, 0, 255, 255)
+        self.app.add_palette_color()
+        other = self.app.current_color
+        panel = self.app.palette_panel
+        red_x, red_y, _ = next(cell for cell in panel._cells if cell[2] == red)
+        with patch('pixel_studio.ui.panels.palette.colorchooser.askcolor',
+                   return_value=((0, 0, 255), '#0000ff')), patch.object(
+                   tk.Menu, 'tk_popup', lambda menu, *_: menu.invoke(0)):
+            panel._context_menu(SimpleNamespace(x=red_x + 2, y=red_y + 2, x_root=0, y_root=0))
+        self.assertIn(other, self.app.document.palette.values())
+        self.assertNotIn(red, self.app.document.palette.values())
+        self.assertEqual(self.app.document.to_image().getpixel((0, 0)), blue)
+        self.assertEqual(self.app.current_color, blue)
+
+    def test_voxel_palette_renames_library_color_and_scene_geometry(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        voxel.library['colors'] = ['#93bb26', '#123456']
+        voxel.create_scene_object(0)
+        voxel.palette_select((18, 52, 86, 255))
+        panel = self.app.palette_panel
+        with patch('pixel_studio.ui.panels.palette.colorchooser.askcolor',
+                   return_value=((255, 0, 0), '#ff0000')):
+            panel._edit_swatch((147, 187, 38, 255))
+        self.assertEqual(voxel.library['colors'], ['#ff0000', '#123456'])
+        self.assertEqual(voxel.edit_color, '#ff0000')
+        self.assertTrue(all(set(obj['voxels'].values()) == {'#ff0000'}
+                            for obj in voxel.scene_objects))
+        voxel.history()
+        self.assertTrue(all(set(obj['voxels'].values()) == {'#93bb26'}
+                            for obj in voxel.scene_objects))
+
+    def test_voxel_selection_paste_move_extrude_and_undo(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        voxel.set_text({'mode': 'voxel', 'size': [2, 1, 1],
+                        'palette': {'1': '#112233', '2': '#445566'},
+                        'heights': {'1': .5}, 'layers': [{'z': 0, 'pixels': ['12']}]})
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.select_all()
+        voxel.copy_voxel()
+        with patch.object(voxel, 'keyboard_hit', return_value=((0, 0, 0), (0, 0, -1))):
+            voxel.paste_voxel()
+        self.assertEqual(voxel.selection, {(2, 0, 0), (3, 0, 0)})
+        self.assertEqual(voxel.target, (2, .5, .5))
+        self.assertEqual(voxel.voxels.heights[(2, 0, 0)], 2)
+        voxel.draw()
+        self.assertTrue(voxel._move_axes)
+        axis, start, tip, ux, uy, pixels = next(item for item in voxel._move_axes if item[0] == 1)
+        x, y = start[0] + ux * 40, start[1] + uy * 40
+        self.assertTrue(voxel.start_selection_drag(x, y))
+        voxel.update_selection_drag(x + ux * pixels, y + uy * pixels)
+        self.assertIsNotNone(voxel.selection_preview)
+        self.assertEqual(len(voxel.undo_stack), 1)
+        voxel.draw()
+        voxel.finish_selection_drag(x + ux * pixels, y + uy * pixels)
+        self.assertEqual(voxel.selection, {(2, 1, 0), (3, 1, 0)})
+        self.assertEqual(len(voxel.undo_stack), 2)
+        voxel.select_edit_tool('extrude')
+        self.assertTrue(voxel.transform_selection(0, 2))
+        self.assertEqual(voxel.selection, {(4, 1, 0), (5, 1, 0)})
+        self.assertEqual(voxel.voxels[(4, 1, 0)], '#112233')
+        self.assertEqual(voxel.voxels.heights[(4, 1, 0)], 2)
+        self.assertEqual(len(voxel.undo_stack), 3)
+        voxel.history()
+        self.assertEqual(len(voxel.voxels), 4)
+        self.assertFalse(self.errors)
+
+    def test_voxel_fixed_selection_move_and_extrude_are_rejected(self):
+        self.app.open_voxel_mode()
+        self.app.update()
+        voxel = self.app.active_voxel
+        if not voxel.is_edit_mode():
+            voxel.toggle_scene_mode()
+        voxel.canvas_bounds = {'mode': 'fixed', 'size': [1, 1, 1], 'origin': [0, 0, 0]}
+        voxel.select_all()
+        before = dict(voxel.voxels)
+        self.assertFalse(voxel.transform_selection(0, -1))
+        voxel.select_edit_tool('extrude')
+        self.assertFalse(voxel.transform_selection(2, 1))
+        self.assertEqual(dict(voxel.voxels), before)
+        self.assertFalse(voxel.undo_stack)
 
     def test_sketch_palette_eyedropper_and_height(self):
         image_path = self.path.with_suffix('.png')

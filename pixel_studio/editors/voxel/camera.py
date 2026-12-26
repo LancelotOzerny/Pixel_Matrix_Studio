@@ -53,7 +53,7 @@ class CameraMixin:
             self.after_cancel(self._focus_job)
             self._focus_job = None
 
-    def focus_scene_selection(self):
+    def focus_scene_selection(self, immediate=False):
         bounds = self.scene_selection_bounds()
         if bounds is None:
             return
@@ -61,6 +61,13 @@ class CameraMixin:
         low, high = bounds
         end = tuple((low[i]+high[i])/2-self.world_offset[i] for i in range(3))
         distance = self._framing_distance(end - start for start, end in zip(low, high))
+        if immediate:
+            self.target = end
+            self.camera_distance = distance
+            self.zoom = 1.0
+            self.pan_x = self.pan_y = 0
+            self.schedule_draw()
+            return
         start = self.target
         initial_distance, initial_zoom = self.camera_distance, self.zoom
         initial_pan = (self.pan_x, self.pan_y)

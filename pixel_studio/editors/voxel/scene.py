@@ -42,6 +42,7 @@ class SceneMixin:
         else:
             obj = self.scene_objects[index]
             obj['visible'] = not obj.get('visible', True)
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None
@@ -69,6 +70,7 @@ class SceneMixin:
         self.size, self.voxels = obj['size'], obj['voxels']
         self.world_offset = obj['offset']
 
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None
@@ -111,6 +113,7 @@ class SceneMixin:
     def select_scene_group(self, group):
         self.store_scene_object()
         self.selected_group = group
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None
@@ -237,6 +240,7 @@ class SceneMixin:
         self.scene_structure_changed()
 
     def scene_structure_changed(self):
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None

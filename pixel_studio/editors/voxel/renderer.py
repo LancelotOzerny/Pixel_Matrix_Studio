@@ -49,12 +49,18 @@ class RendererMixin:
         self.canvas.delete('move_axes')
         self._move_axes = []
         if self.is_edit_mode():
-            return
-        bounds = self.scene_selection_bounds()
-        if bounds is None or not any(self.object_is_visible(i) for i in self.selected_scene_indices()):
-            return
-        low, high = bounds
-        center = tuple((low[i]+high[i])/2-self.world_offset[i]-self.size[i]/2 for i in range(3))
+            if (self.edit_tool.get() not in ('select', 'extrude') or not self.selection
+                    or not self.object_is_visible(self.active_object)):
+                return
+            low = tuple(min(p[i] for p in self.selection) for i in range(3))
+            high = tuple(max(p[i] for p in self.selection) + 1 for i in range(3))
+            center = tuple((low[i] + high[i] - self.size[i]) / 2 for i in range(3))
+        else:
+            bounds = self.scene_selection_bounds()
+            if bounds is None or not any(self.object_is_visible(i) for i in self.selected_scene_indices()):
+                return
+            low, high = bounds
+            center = tuple((low[i]+high[i])/2-self.world_offset[i]-self.size[i]/2 for i in range(3))
         if not in_front((center,)):
             return
         start = tuple(v/quality for v in project(center))
@@ -356,7 +362,7 @@ class RendererMixin:
                     j=i^bit
                     if i<j:
                         painter.line([project(vertices[i]),project(vertices[j])],fill='#ffe16b',width=2)
-        hit=None if self._dragging or not self.is_edit_mode() else self.keyboard_hit()
+        hit = None if self._dragging or self.selection_drag is not None or not self.is_edit_mode() else self.keyboard_hit()
         self._hover_key=hit
         tool=self.edit_tool.get()
         hint=''
@@ -404,6 +410,32 @@ class RendererMixin:
                             if i<j:
                                 brush.line([project(vertices[i]),project(vertices[j])],fill='white',width=2)
                     image=Image.blend(image,overlay,0.35)
+        if self.selection_preview is not None:
+            (_, transformed, shift), cells = self.selection_preview
+            ghost = select_voxels(transformed, {
+                tuple(p[i] - shift[i] for i in range(3)) for p in cells
+            })
+            overlay = image.copy()
+            brush = ImageDraw.Draw(overlay)
+            faces = []
+            for normal, corners, color in surface_faces(ghost):
+                points = tuple(tuple(p[i] + shift[i] - self.size[i] / 2 for i in range(3))
+                               for p in corners)
+                center = tuple(sum(p[i] for p in points) / 4 for i in range(3))
+                if (sum(normal[i] * toward_camera(i, center) for i in range(3)) <= 1e-8
+                        or not in_front(points)):
+                    continue
+                depth = sum(center[i] * view[i] for i in range(3))
+                faces.append((depth, points, color))
+            for _, points, color in sorted(faces, key=lambda face: face[0]):
+                brush.polygon([project(p) for p in points], fill=color, outline='#ffe16b')
+            image = Image.blend(image, overlay, 0.68)
+
+        if self.selection_drag_error:
+            hint = ' | ' + self.selection_drag_error
+        elif self.selection and tool in ('select', 'extrude'):
+            action = 'Вытягивание' if tool == 'extrude' else 'Перемещение'
+            hint += ' | ' + action + ': тяните за оси X/Y/Z'
         if self.area_start is not None and self.area_end is not None:
             overlay=image.copy()
             brush=ImageDraw.Draw(overlay)

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 from ..bounds import world_cells
 
-TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
+TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T','extrude':'X'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
@@ -34,6 +34,7 @@ class ToolsMixin:
 
     def toggle_scene_mode(self):
         self.scene_mode.set('Обычный режим' if self.is_edit_mode() else 'Режим редактирования')
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = None
         self.pointer = None
@@ -86,6 +87,12 @@ class ToolsMixin:
             if key in actions:
                 actions[key]()
             return 'break'
+        directions = {'left': (0, -1), 'right': (0, 1),
+                      'up': (1, 1), 'down': (1, -1),
+                      'prior': (2, 1), 'next': (2, -1)}
+        if self.selection and self.edit_tool.get() in ('select', 'extrude') and key in directions:
+            self.transform_selection(*directions[key])
+            return 'break'
         if key=='delete':
             self.delete_voxels()
             return 'break'
@@ -115,7 +122,9 @@ class ToolsMixin:
             self._dragging=True
         elif tool=='orbit':
             self.start_drag(e)
-        elif tool=='select':
+        elif tool in ('select', 'extrude'):
+            if not e.state & 0x0005 and self.start_selection_drag(e.x, e.y):
+                return
             self.begin_selection(e)
         else:
             self.stroke_seen.clear()
@@ -133,7 +142,9 @@ class ToolsMixin:
                     if self.move_scene_selection(delta):
                         self.object_drag = (axis, x, y, ux, uy, pixels, total)
             return
-        if self._panning:
+        if self.selection_drag is not None:
+            self.update_selection_drag(e.x, e.y)
+        elif self._panning:
             x,y=self.last
             self.last=(e.x,e.y)
             self.move_view(e.x-x,e.y-y)
@@ -147,6 +158,9 @@ class ToolsMixin:
     def left_release(self,e):
         if not self.is_edit_mode():
             self.object_drag = None
+            return
+        if self.selection_drag is not None:
+            self.finish_selection_drag(e.x, e.y)
             return
         if self.selection_stroke:
             self.continue_selection(e)
@@ -170,6 +184,7 @@ class ToolsMixin:
         self.select_edit_tool(height)
 
     def select_edit_tool(self,value):
+        self.cancel_selection_drag()
         self.edit_tool.set(value)
         if self.parent.active_voxel is self:
             self.parent.refresh_sketch_tool()
@@ -200,6 +215,10 @@ class ToolsMixin:
         return 'break'
 
     def cancel_preview(self,e=None):
+        if self.selection_drag is not None:
+            self.cancel_selection_drag()
+            self.schedule_draw()
+            return 'break'
         self.clear_selection()
         self.select_edit_tool(self.pencil_height)
         return 'break'
@@ -266,7 +285,7 @@ class ToolsMixin:
             return
         self.commit_edit(result)
 
-    def commit_edit(self,result):
+    def commit_edit(self, result, selected=None):
         if not self.is_edit_mode():
             return
         if self.selected_group is not None or not self.object_is_visible(self.active_object):
@@ -286,10 +305,12 @@ class ToolsMixin:
         self.size, self.voxels, self.world_offset = size, voxels, offset
         self.canvas_bounds = bounds
         self.target=tuple(self.target[i]-shift[i] for i in range(3))
-        self.selected_cell=None
-        self.selection.clear()
+        # Transform coordinates were calculated before normalizing the object.
+        self.selection = ({tuple(p[i] - shift[i] for i in range(3)) for p in selected}
+                          if selected is not None else set())
+        self.selected_cell = min(self.selection, default=None)
         self.dirty=True
         self.parent.voxel_title(self)
         self.layer.set('Все')
         self.invalidate_model()
-
+        return True

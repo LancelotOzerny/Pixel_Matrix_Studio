@@ -21,7 +21,7 @@ from pixel_studio.theme import BORDER, PANEL, VIEW_BG, ACCENT, ACCENT_HOVER, TEX
 from pixel_studio.palette import Tooltip, parse_hex_color, color_hex
 from types import SimpleNamespace
 
-TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T'}
+TOOL_KEYS={'select':'V','pencil':'B','erase':'E','paint':'F','eyedropper':'I','pan':'H','orbit':'R','template':'T','extrude':'X'}
 from pixel_studio.tool_panel import ToolIconButton, FloatingToolPanel
 
 EXAMPLE = '{"mode":"voxel","size":[1,1,1],"palette":{"1":"#93bb26"},"layers":[{"z":0,"pixels":["1"]}]}'
@@ -84,6 +84,9 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         self.selection=set()
         self.selection_mode='brush'
         self.selection_stroke=False
+        self.selection_drag = None
+        self.selection_preview = None
+        self.selection_drag_error = None
         self.area_start=None
         self.area_end=None
         self.area_base=set()
@@ -129,6 +132,7 @@ class VoxelWindow(HierarchyMixin, SceneMixin, CameraMixin, RendererMixin, Select
         assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[3]))/'assets'/'icons'
         for label,value,icon,action in [
             ('Выделение — кисть / область','select','select',self.show_selection_modes),
+            ('Вытягивание выделения по осям','extrude','extrude',lambda:self.select_edit_tool('extrude')),
             ('Карандаш — высота блока','pencil','pencil',self.show_pencil_menu),
             ('Удалить','erase','eraser',lambda:self.select_edit_tool('erase')),
             ('Закрасить','paint','fill',lambda:self.select_edit_tool('paint')),

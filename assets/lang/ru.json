@@ -75,6 +75,7 @@
   },
   "palette": {
     "title": "Палитра",
+    "edit": "Изменить",
     "delete": "Удалить",
     "copy_hex": "Скопировать HEX",
     "paste_hex": "Вставить HEX"

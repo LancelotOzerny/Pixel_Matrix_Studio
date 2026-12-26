@@ -53,6 +53,7 @@ class SceneHistoryMixin:
             self.size, self.voxels, self.world_offset = (1, 1, 1), VoxelMap(), (0, 0, 0)
         self.target = tuple(self.target[i] + old_offset[i] - self.world_offset[i] for i in range(3))
         self.layer.set('Все')
+        self.cancel_selection_drag()
         self.selection.clear()
         self.selected_cell = self.pointer = None
         self.object_drag = None

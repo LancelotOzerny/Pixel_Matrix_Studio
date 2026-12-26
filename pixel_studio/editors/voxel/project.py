@@ -135,6 +135,7 @@ class VoxelProjectMixin:
         self.world_offset=obj['offset']
         self.redraw_hierarchy()
         self.selected_cell=None
+        self.cancel_selection_drag()
         self.selection.clear()
         self.pointer=None
         self.layer.set('Все')
