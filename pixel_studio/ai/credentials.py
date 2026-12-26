@@ -12,8 +12,9 @@ class CredentialError(OSError):
 
 
 class CredentialStore:
-    def __init__(self, path: Path):
-        self.path = path.with_name('openai-key.dpapi')
+    def __init__(self, path: Path, *, service='OpenAI', filename='openai-key.dpapi'):
+        self.path = path.with_name(filename)
+        self.service = service
 
     @property
     def available(self):
@@ -22,8 +23,8 @@ class CredentialStore:
     def _secret_tool(self, command, secret=None):
         args = ['secret-tool', command]
         if command == 'store':
-            args.append('--label=Pixel Matrix Studio OpenAI API key')
-        args.extend(('application', 'PixelMatrixStudio', 'service', 'OpenAI'))
+            args.append(f'--label=Pixel Matrix Studio {self.service}')
+        args.extend(('application', 'PixelMatrixStudio', 'service', self.service))
         try:
             return subprocess.run(args, input=secret, text=True, capture_output=True,
                                   timeout=3 if command == 'lookup' else 15, check=False)
@@ -59,15 +60,21 @@ class CredentialStore:
         finally:
             kernel32.LocalFree(destination.pbData)
 
-    def load(self):
+    def load(self, *, strict=False):
         try:
             if sys.platform == 'win32':
                 return self._dpapi(self.path.read_bytes(), decrypt=True).decode('utf-8')
             if self.available:
                 result = self._secret_tool('lookup')
-                return result.stdout.strip() if result.returncode == 0 else ''
-        except (OSError, UnicodeError):
+                if result.returncode == 0:
+                    return result.stdout.strip()
+                if strict and (result.returncode != 1 or result.stderr.strip()):
+                    raise CredentialError('Системное хранилище недоступно.')
+        except FileNotFoundError:
             pass
+        except (OSError, UnicodeError):
+            if strict:
+                raise CredentialError('Не удалось прочитать системное хранилище.') from None
         return ''
 
     def save(self, key):

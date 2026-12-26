@@ -18,9 +18,12 @@ from pixel_studio.core.localization import tr
 
 from .client import AgentError, AgentSession, OpenAIProvider, RULES, _NoRedirect, _json_text, execute_tool, editor_tools
 from .draft import image_input
+from .chatgpt_provider import ChatGPTPlanProvider, ChatGPTPlanSession
 
-PROVIDERS = ('OpenAI', 'GitHub Copilot', 'Ollama')
-MODEL_FIELDS = {'OpenAI': 'ai_model', 'GitHub Copilot': 'ai_github_model', 'Ollama': 'ai_ollama_model'}
+CHATGPT_PLAN = 'ChatGPT'
+PROVIDERS = ('OpenAI', CHATGPT_PLAN, 'GitHub Copilot', 'Ollama')
+MODEL_FIELDS = {'OpenAI': 'ai_model', CHATGPT_PLAN: 'ai_chatgpt_model',
+                'GitHub Copilot': 'ai_github_model', 'Ollama': 'ai_ollama_model'}
 COPILOT_INSTALL = 'python -m pip install microsoft-copilot-sdk==2.0.16'
 COPILOT_RUNTIME_INSTALL = 'python -m copilot download-runtime'
 COPILOT_RUNTIME_TIMEOUT = 120
@@ -28,11 +31,16 @@ COPILOT_STAGE_TIMEOUT = 30
 COPILOT_IDLE_TIMEOUT = 90
 
 
-def create_provider(name, model, api_key='', max_tokens=6144, ollama_url='http://127.0.0.1:11434'):
+def create_provider(name, model, api_key='', max_tokens=6144, ollama_url='http://127.0.0.1:11434',
+                    chatgpt_auth=None):
     if not model.strip():
         raise AgentError('Выберите модель в настройках AI Agent.')
     if name == 'OpenAI':
         return OpenAIProvider(api_key, model, max_tokens)
+    if name == CHATGPT_PLAN:
+        if chatgpt_auth is None:
+            raise AgentError(tr('ai.chatgpt_no_login'))
+        return ChatGPTPlanProvider(chatgpt_auth, model)
     if name == 'GitHub Copilot':
         return CopilotProvider(model)
     if name == 'Ollama':
@@ -41,6 +49,8 @@ def create_provider(name, model, api_key='', max_tokens=6144, ollama_url='http:/
 
 
 def create_session(provider, max_calls):
+    if isinstance(provider, ChatGPTPlanProvider):
+        return ChatGPTPlanSession(provider, max_calls=max_calls)
     if isinstance(provider, CopilotProvider):
         return CopilotAgentSession(provider, max_calls=max_calls)
     return AgentSession(provider, max_calls=max_calls)

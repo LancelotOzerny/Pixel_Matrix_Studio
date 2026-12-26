@@ -40,3 +40,8 @@ export/
 !.env.example
 *.log
 *.ps1
+# ChatGPT credentials and local installation data
+chatgpt-host.json
+chatgpt-session.lock
+chatgpt-accounts.dpapi
+openai-key.dpapi

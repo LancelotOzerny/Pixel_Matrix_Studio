@@ -5,13 +5,15 @@ from queue import Empty, Queue
 from threading import Event, Thread
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
 from pixel_studio import theme
 from pixel_studio.ai.client import AgentError
-from pixel_studio.ai.providers import MODEL_FIELDS, create_provider, create_session
+from pixel_studio.ai.providers import CHATGPT_PLAN, MODEL_FIELDS, create_provider, create_session
+from pixel_studio.ai.chatgpt_auth import USAGE_URL
 from pixel_studio.ai.draft import ProjectDraft
 from pixel_studio.core.localization import tr
 from pixel_studio.palette import Tooltip
@@ -36,6 +38,7 @@ class AgentJob:
     deadline: float
     started: float = field(default_factory=time.monotonic)
     prompt: str = ''
+    provider: str = ''
     checkpoint: tuple[ProjectDraft, Image.Image] | None = None
 
 
@@ -62,6 +65,8 @@ class AgentPanel(ttk.Frame):
         ttk.Separator(self).pack(fill='x', pady=(6, 8))
         self.model_label = ttk.Label(self, style='Card.TLabel', anchor='w', padding=5, relief='solid')
         self.model_label.pack(fill='x', pady=(0, 6))
+        self.usage_button = ttk.Button(self, text=tr('ai.chatgpt_usage'), style='Toolbar.TButton',
+                                       command=lambda: webbrowser.open(USAGE_URL))
         context_label = ttk.Label(self, text=tr('ai.context') + ' · автоматически', style='Card.TLabel')
         context_label.pack(anchor='w', pady=(0, 4))
         Tooltip(context_label, tr('ai.read_context'))
@@ -209,7 +214,12 @@ class AgentPanel(ttk.Frame):
                 self._show_placeholder()
         provider_name = self._option('ai_provider')
         model = self._option(MODEL_FIELDS.get(provider_name, 'ai_model'))
-        label = 'ChatGPT' if provider_name == 'OpenAI' else provider_name
+        label = 'OpenAI API' if provider_name == 'OpenAI' else (
+            tr('ai.chatgpt_plan_label') if provider_name == CHATGPT_PLAN else provider_name)
+        if provider_name == CHATGPT_PLAN:
+            self.usage_button.pack(fill='x', pady=(0, 4), after=self.model_label)
+        else:
+            self.usage_button.pack_forget()
         self.model_label.configure(text=f'{label} · {"3D" if self.app.active_voxel else "2D"} · {model}')
         self._render_messages(session)
         self._last_rendered_entries = self._rendered_entries()
@@ -407,7 +417,8 @@ class AgentPanel(ttk.Frame):
                 draft = deepcopy(session.pending)
             provider = create_provider(provider_name, str(self._option(MODEL_FIELDS[provider_name])),
                                        api_key=self.app.ai_api_key, max_tokens=int(self._option('ai_max_tokens')),
-                                       ollama_url=str(self._option('ai_ollama_url')))
+                                       ollama_url=str(self._option('ai_ollama_url')),
+                                       chatgpt_auth=self.app.chatgpt_auth)
             worker = create_session(provider, max_calls=int(self._option('ai_max_calls')))
             prefix, suffix = str(self._option('ai_prefix')), str(self._option('ai_suffix'))
         except (ValueError, TypeError, KeyError, AgentError) as exc:
@@ -416,7 +427,7 @@ class AgentPanel(ttk.Frame):
         prompt = prompt or 'Проанализируй приложенное изображение.'
         key = self.tab
         cancel = Event()
-        job = AgentJob(key, cancel, time.monotonic() + worker.timeout + 20, prompt=prompt)
+        job = AgentJob(key, cancel, time.monotonic() + worker.timeout + 20, prompt=prompt, provider=provider_name)
         initial_revision = draft.revision
         self.job = job
         attachments = list(session.attachments)

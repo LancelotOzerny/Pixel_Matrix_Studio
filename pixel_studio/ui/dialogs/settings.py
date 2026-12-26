@@ -1,7 +1,7 @@
 import tkinter as tk
 import webbrowser
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 import time
 import json
 import random
@@ -26,7 +26,9 @@ from pixel_studio.shortcuts import canonical, event_binding, event_key, accepts_
 from pixel_studio.settings import DEFAULT_HOTKEYS, EditorSettings, SettingsStore
 from pixel_studio.settings_form import SettingsFormRenderer
 from pixel_studio.ai.client import AgentError
-from pixel_studio.ai.providers import (COPILOT_INSTALL, COPILOT_RUNTIME_INSTALL, MODEL_FIELDS, PROVIDERS,
+from pixel_studio.ai.chatgpt_auth import USAGE_URL
+from pixel_studio.ai.chatgpt_provider import ChatGPTPlanProvider
+from pixel_studio.ai.providers import (CHATGPT_PLAN, COPILOT_INSTALL, COPILOT_RUNTIME_INSTALL, MODEL_FIELDS, PROVIDERS,
                                       create_provider, launch_copilot_login)
 from pixel_studio.settings_schema import FieldType, all_fields, categories
 from pixel_studio.sketch import SKETCH_KEY, SketchImage, SketchPanel
@@ -83,6 +85,10 @@ class SettingsMixin:
         self._settings_content_canvas: tk.Canvas | None = None
         self._settings_category_buttons: dict[str, ttk.Button] = {}
         self._settings_hotkeys: dict[str, tk.StringVar] = {}
+        self._chatgpt_busy = False
+        self._chatgpt_catalog = []
+        self._chatgpt_catalog_account = ''
+        self._chatgpt_active_id = ''
 
     def _update_tooltips(self) -> None:
         for tool, tooltip in self.tool_tooltips.items():
@@ -262,6 +268,8 @@ class SettingsMixin:
                 ttk.Button(connection, text=tr('ai.billing'),
                            command=lambda: webbrowser.open(
                                'https://platform.openai.com/settings/organization/billing/overview')).pack(fill='x', pady=(5, 0))
+            elif provider_name == CHATGPT_PLAN:
+                self._render_chatgpt_connection(connection)
             elif provider_name == 'GitHub Copilot':
                 ttk.Label(connection, text=tr('ai.github_hint'), wraplength=355,
                           style='Muted.TLabel').pack(fill='x', pady=3)
@@ -304,7 +312,7 @@ class SettingsMixin:
                         if field.key == MODEL_FIELDS[provider_name]:
                             self._render_ai_model_setting(group, field, provider_name)
                         continue
-                    if field.key == 'ai_max_tokens' and provider_name == 'GitHub Copilot':
+                    if field.key == 'ai_max_tokens' and provider_name in ('GitHub Copilot', CHATGPT_PLAN):
                         continue  # The Copilot SDK controls the model output limit.
                 self._settings_form_renderer.render(group, field)
         if category == 'ai':
@@ -338,13 +346,15 @@ class SettingsMixin:
     def _render_ai_model_setting(self, parent, field, provider_name):
         variable = self.setting_values[field.key]
         ttk.Label(parent, text=tr(field.label_key)).pack(anchor='w')
-        choice = ttk.Combobox(parent, textvariable=variable, values=(field.default,))
+        values = tuple(self._chatgpt_catalog) if provider_name == CHATGPT_PLAN and self._chatgpt_catalog else (field.default,)
+        choice = ttk.Combobox(parent, textvariable=variable, values=values)
         choice.pack(fill='x', pady=(3, 5))
         button = ttk.Button(parent, text=tr('ai.load_models'))
         button.pack(fill='x', pady=(0, 4))
         status = ttk.Label(parent, wraplength=355, style='Muted.TLabel')
         status.pack(fill='x', pady=(0, 3))
-        hint = {'OpenAI': 'ai.models_hint', 'GitHub Copilot': 'ai.github_models_hint',
+        hint = {'OpenAI': 'ai.models_hint', CHATGPT_PLAN: 'ai.chatgpt_models_hint',
+                'GitHub Copilot': 'ai.github_models_hint',
                 'Ollama': 'ai.provider_models_hint'}[provider_name]
         ttk.Label(parent, text=tr(hint), wraplength=355,
                   style='Muted.TLabel').pack(fill='x', pady=(0, 6))
@@ -354,6 +364,163 @@ class SettingsMixin:
             ttk.Label(parent, text=tr('ai.github_auto_hint'), wraplength=355,
                       style='Muted.TLabel').pack(fill='x', pady=(0, 6))
         button.configure(command=lambda: self._load_ai_models(choice, button, status, variable, provider_name))
+        if provider_name == CHATGPT_PLAN:
+            self._chatgpt_model_choice = choice
+            self._chatgpt_model_status = status
+
+    def _render_chatgpt_connection(self, parent):
+        ttk.Label(parent, text=tr('ai.chatgpt_hint'), wraplength=355,
+                  style='Muted.TLabel').pack(fill='x', pady=(0, 5))
+        account = tk.StringVar(master=parent)
+        picker = ttk.Combobox(parent, textvariable=account, state='readonly')
+        picker.pack(fill='x', pady=4)
+        login = ttk.Button(parent, text='Continue with ChatGPT')
+        login.pack(fill='x', pady=3)
+        new = ttk.Button(parent, text=tr('ai.chatgpt_add_account'))
+        new.pack(fill='x', pady=3)
+        retry_login = ttk.Button(parent, text=tr('ai.chatgpt_retry'))
+        logout = ttk.Button(parent, text=tr('ai.chatgpt_sign_out'))
+        logout.pack(fill='x', pady=3)
+        ttk.Button(parent, text=tr('ai.chatgpt_usage'), command=lambda: webbrowser.open(USAGE_URL)).pack(fill='x', pady=3)
+        status = ttk.Label(parent, wraplength=355, style='Muted.TLabel')
+        status.pack(fill='x', pady=3)
+        profiles = {}
+        selected = {'id': '', 'pending': False, 'plan': False, 'connected': False}
+
+        def refresh(info, text=''):
+            profiles.clear()
+            active = info['active']
+            self._chatgpt_active_id = active
+            for index, profile in enumerate(info['profiles'], 1):
+                name = profile['email'] or tr('ai.chatgpt_account')
+                label = f"{index}. {name}" + ('' if profile['connected'] else ' · ' + tr('ai.chatgpt_disconnected'))
+                profiles[label] = profile
+            picker.configure(values=tuple(profiles), state='readonly' if profiles else 'disabled')
+            label = next((name for name, profile in profiles.items() if profile['id'] == active), '')
+            account.set(label)
+            current = profiles.get(label, {})
+            selected.update(id=active, pending=info['pending'], plan=current.get('plan', False),
+                            connected=current.get('connected', False))
+            login.configure(state='normal')
+            new.configure(state='normal' if profiles or info['pending'] else 'disabled')
+            if info['pending'] and active:
+                retry_login.pack(fill='x', pady=3, before=logout)
+                retry_login.configure(state='normal')
+            else:
+                retry_login.pack_forget()
+            logout.configure(state='normal' if current.get('connected') else 'disabled')
+            if current.get('connected') and current.get('plan'):
+                message = tr('ai.chatgpt_connected')
+            elif current.get('connected'):
+                message = tr('ai.chatgpt_permission_missing')
+            elif info['pending']:
+                message = tr('ai.chatgpt_retry_pending')
+            else:
+                message = tr('ai.chatgpt_no_login')
+            if not info['persistent']:
+                message += '\n' + tr('ai.chatgpt_session_only')
+            status.configure(text=(text + '\n' if text else '') + message)
+
+        def operation(action, profile_id=''):
+            if self._chatgpt_busy:
+                status.configure(text=tr('ai.chatgpt_busy'))
+                if action == 'info':
+                    self.after(250, lambda: operation('info') if parent.winfo_exists() else None)
+                return
+            self._chatgpt_busy = True
+            if action == 'logout':
+                panel = getattr(self, 'ai_panel', None)
+                if panel is not None and panel.job is not None and panel.job.provider == CHATGPT_PLAN:
+                    panel._stop_job(tr('ai.cancelled'))
+            results = Queue()
+            cancel = Event()
+            previous = selected['id']
+            consent = selected['connected'] and not selected['plan']
+            retry = selected['pending'] and not previous
+            for button in (login, new, retry_login, logout):
+                button.configure(state='disabled')
+            picker.configure(state='disabled')
+            status.configure(text=tr('ai.chatgpt_browser_wait' if action in ('login', 'new', 'retry') else 'ai.chatgpt_busy'))
+
+            def work():
+                notice = ''
+                welcome = False
+                catalogue = None
+                info = None
+                try:
+                    if action == 'login':
+                        result = self.chatgpt_auth.sign_in(cancel, previous, retry_pending=retry, consent=consent)
+                        welcome = result['welcome']
+                    elif action == 'new':
+                        welcome = self.chatgpt_auth.sign_in(cancel)['welcome']
+                    elif action == 'retry':
+                        welcome = self.chatgpt_auth.sign_in(cancel, retry_pending=True)['welcome']
+                    elif action == 'select':
+                        self.chatgpt_auth.select(profile_id)
+                    elif action == 'logout':
+                        if not self.chatgpt_auth.sign_out(previous):
+                            notice = tr('ai.chatgpt_revoke_unconfirmed')
+                    info = self.chatgpt_auth.info()
+                    current = next((p for p in info['profiles'] if p['id'] == info['active']), {})
+                    if action in ('login', 'new', 'retry', 'select') and current.get('connected') and current.get('plan'):
+                        catalogue = ChatGPTPlanProvider(self.chatgpt_auth, 'auto').model_catalog()
+                except (AgentError, OSError) as exc:
+                    notice = str(exc)
+                except Exception:
+                    notice = tr('ai.error')
+                if info is None and not cancel.is_set():
+                    try:
+                        info = self.chatgpt_auth.info()
+                    except Exception:
+                        pass
+                results.put((info, notice, catalogue, welcome))
+
+            def poll():
+                present = parent.winfo_exists()
+                if not present:
+                    cancel.set()
+                try:
+                    info, notice, catalogue, welcome = results.get_nowait()
+                except Empty:
+                    self.after(150, poll)
+                    return
+                self._chatgpt_busy = False
+                if not present:
+                    return
+                if info is None:
+                    login.configure(state='normal')
+                    new.configure(state='normal')
+                    retry_login.configure(state='normal')
+                    logout.configure(state='normal' if selected['connected'] else 'disabled')
+                    picker.configure(state='readonly' if profiles else 'disabled')
+                    status.configure(text=notice or tr('ai.error'))
+                    return
+                refresh(info, notice)
+                if action != 'info' or self._chatgpt_catalog_account != info['active']:
+                    if catalogue is not None:
+                        self._chatgpt_catalog = (['auto'] + [f'{name} · {slug}' for slug, name in catalogue.items()
+                                                           if slug != 'auto']) if catalogue else []
+                        self._chatgpt_catalog_account = info['active']
+                    else:
+                        self._chatgpt_catalog, self._chatgpt_catalog_account = [], ''
+                    if (action in ('new', 'retry', 'select', 'logout') or
+                            (action == 'login' and info['active'] != previous)):
+                        self.setting_values['ai_chatgpt_model'].set('auto')
+                    choice = getattr(self, '_chatgpt_model_choice', None)
+                    if choice is not None and choice.winfo_exists():
+                        choice.configure(values=self._chatgpt_catalog or ('auto',))
+                if welcome:
+                    messagebox.showinfo('ChatGPT', tr('ai.chatgpt_welcome'), parent=self.settings_window)
+
+            Thread(target=work, daemon=True).start()
+            self.after(150, poll)
+
+        login.configure(command=lambda: operation('login'))
+        new.configure(command=lambda: operation('new'))
+        retry_login.configure(command=lambda: operation('retry'))
+        logout.configure(command=lambda: operation('logout'))
+        picker.bind('<<ComboboxSelected>>', lambda _event: operation('select', profiles[account.get()]['id']))
+        operation('info')
 
     def _login_github(self, button, status):
         try:
@@ -434,10 +601,13 @@ class SettingsMixin:
         if provider_name == 'OpenAI' and not key:
             status.configure(text=tr('ai.no_key'))
             return
+        if provider_name == CHATGPT_PLAN and self._chatgpt_busy:
+            status.configure(text=tr('ai.chatgpt_busy'))
+            return
         window = self.settings_window
         try:
             provider = create_provider(provider_name, variable.get().strip() or 'auto', api_key=key,
-                                       ollama_url=url)
+                                       ollama_url=url, chatgpt_auth=self.chatgpt_auth)
         except AgentError as exc:
             status.configure(text=str(exc))
             return
@@ -445,7 +615,7 @@ class SettingsMixin:
         button.state(['disabled'])
         current_stage = tr('ai.loading_models')
         started = time.monotonic()
-        deadline = started + (230 if provider_name == 'GitHub Copilot' else 30)
+        deadline = started + (230 if provider_name == 'GitHub Copilot' else 60 if provider_name == CHATGPT_PLAN else 30)
         status.configure(text=current_stage)
 
         def load():
@@ -454,6 +624,9 @@ class SettingsMixin:
                     models = provider.list_models(progress=lambda stage: results.put(('progress', stage)))
                     if models:
                         models = ['auto'] + [model for model in models if model != 'auto']
+                elif provider_name == CHATGPT_PLAN:
+                    catalog = provider.model_catalog()
+                    models = (['auto'] + [f'{name} · {slug}' for slug, name in catalog.items() if slug != 'auto']) if catalog else []
                 else:
                     models = provider.list_models()
                 results.put(('done', models))
@@ -484,11 +657,19 @@ class SettingsMixin:
             ok = kind == 'done'
             button.state(['!disabled'])
             if ((provider_name == 'OpenAI' and self._settings_ai_key.get().strip() != key)
-                    or (provider_name == 'Ollama' and self.setting_values['ai_ollama_url'].get() != url)):
+                    or (provider_name == 'Ollama' and self.setting_values['ai_ollama_url'].get() != url)
+                    or (provider_name == CHATGPT_PLAN and provider.client_id != self._chatgpt_active_id)):
                 choice.configure(values=())
                 status.configure(text=tr('ai.model_key_changed'))
             elif ok:
                 choice.configure(values=value)
+                if provider_name == CHATGPT_PLAN:
+                    self._chatgpt_catalog = value
+                    self._chatgpt_catalog_account = provider.client_id
+                    slug = variable.get().rsplit(' · ', 1)[-1]
+                    matching = next((model for model in value if model.rsplit(' · ', 1)[-1] == slug), None)
+                    if matching:
+                        variable.set(matching)
                 message = tr('ai.models_loaded', count=len(value))
                 if variable.get().strip() not in value:
                     message += '\n' + tr('ai.model_unavailable')

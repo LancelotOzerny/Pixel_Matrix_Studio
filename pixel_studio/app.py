@@ -39,6 +39,7 @@ from .projects.catalog import ProjectCatalog
 from .editors.pixel.controller import PixelControllerMixin
 from .core.commands import CommandMixin
 from .ai.credentials import CredentialStore
+from .ai.chatgpt_auth import ChatGPTAuth
 
 class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, WindowSizeMixin, DockingMixin, SketchMixin, ProjectMixin, PixelControllerMixin, CommandMixin, tk.Tk):
     def __init__(self) -> None:
@@ -62,6 +63,7 @@ class PixelStudioApp(MenuMixin, SettingsMixin, WorkspaceMixin, WindowSizeMixin, 
         self.settings_store = SettingsStore()
         self.settings = self.settings_store.load()
         self.ai_credentials = CredentialStore(self.settings_store.path)
+        self.chatgpt_auth = ChatGPTAuth(self.settings_store.path)
         self.ai_api_key = os.environ.get('OPENAI_API_KEY', '').strip()
         self.ai_remember_key = bool(self.settings.get('ai', 'credentials', 'remember'))
         if not self.ai_api_key and self.ai_remember_key:

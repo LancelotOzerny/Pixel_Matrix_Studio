@@ -228,6 +228,13 @@
                     "default": "OpenAI"
                 },
                 {
+                    "code": "ai_chatgpt_model",
+                    "name": "settings.items.ai_chatgpt_model",
+                    "title": "settings.titles.ai_chatgpt_model",
+                    "type": "string",
+                    "default": "auto"
+                },
+                {
                     "code": "ai_github_model",
                     "name": "settings.items.ai_github_model",
                     "title": "settings.titles.ai_github_model",
